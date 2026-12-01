@@ -2,11 +2,12 @@ package com.reater.app.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.reater.app.data.local.StudioAnnouncementPrefs
+import com.reater.app.di.NetworkModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -14,9 +15,6 @@ import java.util.concurrent.TimeUnit
 
 const val STUDIO_ANNOUNCEMENTS_URL = "https://home.yesolve-studio.workers.dev/announcements.json"
 private const val STUDIO_APP_ID = "reater"
-private const val PREF_NAME = "yesolve_announcements"
-private const val KEY_SEEN_IDS = "seen_ids"
-private const val KEY_DAILY_LAST_SHOWN = "daily_last_shown_json"
 
 @Serializable
 data class StudioAnnouncementsPayload(
@@ -47,10 +45,12 @@ object StudioAnnouncementClient {
         isLenient = true
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        NetworkModule.baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
 
     suspend fun fetchActiveAnnouncement(context: Context): StudioAnnouncement? =
         withContext(Dispatchers.IO) {
@@ -83,19 +83,11 @@ object StudioAnnouncementClient {
 
     fun markDismissed(context: Context, item: StudioAnnouncement) {
         if (item.id.isBlank()) return
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val freq = item.frequency.trim().lowercase()
         if (freq == "daily") {
-            val map = parseDailyMap(prefs.getString(KEY_DAILY_LAST_SHOWN, null)).toMutableMap()
-            map[item.id] = localDateKey()
-            val serialized = map.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
-                "\"${escapeJson(k)}\":\"${escapeJson(v)}\""
-            }
-            prefs.edit().putString(KEY_DAILY_LAST_SHOWN, serialized).apply()
+            StudioAnnouncementPrefs.markDailyShown(context, item.id, localDateKey())
         } else if (freq != "always") {
-            val seen = prefs.getStringSet(KEY_SEEN_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
-            seen.add(item.id)
-            prefs.edit().putStringSet(KEY_SEEN_IDS, seen).apply()
+            StudioAnnouncementPrefs.markSeen(context, item.id)
         }
     }
 
@@ -114,18 +106,11 @@ object StudioAnnouncementClient {
         if (item.start_at.isNotBlank() && (startMs == null || nowMs < startMs)) return false
         if (item.end_at.isNotBlank() && (endMs == null || nowMs > endMs)) return false
 
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val freq = item.frequency.trim().lowercase()
         return when (freq) {
             "always" -> true
-            "daily" -> {
-                val map = parseDailyMap(prefs.getString(KEY_DAILY_LAST_SHOWN, null))
-                map[item.id] != localDateKey()
-            }
-            else -> {
-                val seen = prefs.getStringSet(KEY_SEEN_IDS, emptySet()) ?: emptySet()
-                item.id !in seen
-            }
+            "daily" -> StudioAnnouncementPrefs.getDailyLastShownDate(context, item.id) != localDateKey()
+            else -> !StudioAnnouncementPrefs.isSeen(context, item.id)
         }
     }
 
@@ -143,14 +128,4 @@ object StudioAnnouncementClient {
         val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
         return "%04d-%02d-%02d".format(y, m, d)
     }
-
-    private fun parseDailyMap(raw: String?): Map<String, String> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return runCatching {
-            json.decodeFromString<Map<String, String>>(raw)
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun escapeJson(value: String): String =
-        value.replace("\\", "\\\\").replace("\"", "\\\"")
 }

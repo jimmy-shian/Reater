@@ -24,9 +24,10 @@ data class DownloadProgress(
 
 @Singleton
 class MediaDownloader @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client = OkHttpClient.Builder()
+    private val client = baseOkHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

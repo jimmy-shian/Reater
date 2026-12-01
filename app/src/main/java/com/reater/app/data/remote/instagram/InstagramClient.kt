@@ -44,9 +44,10 @@ import javax.inject.Singleton
 @Singleton
 class InstagramClient @Inject constructor(
     private val mediaDownloader: MediaDownloader,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = baseOkHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)

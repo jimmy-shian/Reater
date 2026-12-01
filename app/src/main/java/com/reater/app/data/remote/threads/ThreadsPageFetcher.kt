@@ -1,5 +1,6 @@
 package com.reater.app.data.remote.threads
 
+import com.reater.app.di.NetworkModule
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -243,7 +244,7 @@ object ThreadsPageFetcher {
         return ExtractedIds(shortcode = code, handle = handle)
     }
 
-    fun newClient(): OkHttpClient = OkHttpClient.Builder()
+    fun newClient(baseClient: OkHttpClient = NetworkModule.baseClient): OkHttpClient = baseClient.newBuilder()
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(12, TimeUnit.SECONDS)

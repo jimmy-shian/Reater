@@ -43,9 +43,10 @@ import javax.inject.Singleton
 @Singleton
 class XClient @Inject constructor(
     private val mediaDownloader: MediaDownloader,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = baseOkHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

@@ -68,9 +68,11 @@ data class AiAnalysisResult(
 class OpenAiApiException(val code: Int, val rawBody: String) : IOException("HTTP $code: $rawBody")
 
 @Singleton
-class OpenAiClient @Inject constructor() {
+class OpenAiClient @Inject constructor(
+    baseOkHttpClient: OkHttpClient
+) {
 
-    private val client = OkHttpClient.Builder()
+    private val client = baseOkHttpClient.newBuilder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

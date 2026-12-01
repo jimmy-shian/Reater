@@ -21,9 +21,10 @@ import javax.inject.Singleton
 @Singleton
 class YouTubeClient @Inject constructor(
     private val mediaDownloader: MediaDownloader,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = baseOkHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)

@@ -16,9 +16,10 @@ import javax.inject.Singleton
 
 @Singleton
 class FacebookClient @Inject constructor(
-    private val mediaDownloader: MediaDownloader
+    private val mediaDownloader: MediaDownloader,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = baseOkHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

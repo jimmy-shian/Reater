@@ -113,9 +113,10 @@ data class FetchedPostResult(
 @Singleton
 class ThreadsGraphQLClient @Inject constructor(
     private val mediaDownloader: MediaDownloader,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    baseOkHttpClient: OkHttpClient
 ) {
-    private val client: OkHttpClient = ThreadsPageFetcher.newClient()
+    private val client: OkHttpClient = ThreadsPageFetcher.newClient(baseOkHttpClient)
 
     private val jsonParser = Json {
         ignoreUnknownKeys = true

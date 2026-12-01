@@ -29,6 +29,11 @@ import com.reater.app.data.local.entity.UserEditEntity
 import com.reater.app.data.remote.OpenAiApiException
 import com.reater.app.data.remote.OpenAiClient
 import com.reater.app.data.repository.SettingsRepository
+import com.reater.app.di.NetworkModule
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -36,6 +41,12 @@ class AiAnalysisWorker(
     private val appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
+
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface AiAnalysisWorkerEntryPoint {
+        fun openAiClient(): OpenAiClient
+    }
 
     override suspend fun doWork(): Result {
         val itemId = inputData.getLong(KEY_ITEM_ID, -1L)
@@ -86,7 +97,9 @@ class AiAnalysisWorker(
             noteToUse.takeIf { it.isNotBlank() }?.let { appContext.getString(R.string.worker_ai_user_note_prefix, it) }
         ).filterNotNull().joinToString("\n\n")
 
-        val client = OpenAiClient()
+        val client = runCatching {
+            EntryPointAccessors.fromApplication(appContext, AiAnalysisWorkerEntryPoint::class.java).openAiClient()
+        }.getOrElse { OpenAiClient(NetworkModule.baseClient) }
         val result = client.analyzePost(
             apiKey = apiKey,
             model = selectedModel,
