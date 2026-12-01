@@ -87,7 +87,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.reater.app.R
 import com.reater.app.notify.NotifyCenter
-import com.reater.app.ui.MainViewModel
+import com.reater.app.ui.main.MainViewModel
 import com.reater.app.ui.components.DialogHeader
 import com.reater.app.ui.components.ReaterDropdownNumberInput
 import com.reater.app.ui.components.ReaterDropdownOption

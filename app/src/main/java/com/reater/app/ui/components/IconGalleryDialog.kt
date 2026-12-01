@@ -68,11 +68,14 @@ fun IconGalleryDialog(
     onOpenUnlock: () -> Unit,
     onDismiss: () -> Unit,
     currentAvatarUri: String? = null,
-    onSelectCustomAvatar: (String?) -> Unit = {}
+    onSelectCustomAvatar: (String?) -> Unit = {},
+    showCustomAvatarTab: Boolean = true,
+    prioritizeRuleIcons: Boolean = false,
+    title: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pager = rememberPagerState { 2 }
+    val pager = rememberPagerState { if (showCustomAvatarTab) 2 else 1 }
     val filterAll = stringResource(R.string.icon_gallery_filter_all)
     val filterFree = stringResource(R.string.icon_gallery_filter_free)
     val filterPro = stringResource(R.string.icon_gallery_filter_pro)
@@ -203,18 +206,20 @@ fun IconGalleryDialog(
         Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.90f), shape = MaterialTheme.shapes.large) {
             Column(Modifier.fillMaxSize().navigationBarsPadding().clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { expanded = false }) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.icon_gallery_gallery_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(title ?: stringResource(R.string.icon_gallery_gallery_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, stringResource(R.string.icon_gallery_close)) }
                 }
-                TabRow(selectedTabIndex = pager.currentPage) {
-                    listOf(
-                        stringResource(R.string.icon_gallery_tab_icons),
-                        stringResource(R.string.icon_gallery_tab_custom_avatar)
-                    ).forEachIndexed { index, title ->
-                        Tab(selected = pager.currentPage == index, onClick = {
-                            expanded = false
-                            scope.launch { pager.animateScrollToPage(index) }
-                        }, text = { Text(title, style = MaterialTheme.typography.titleSmall) })
+                if (showCustomAvatarTab) {
+                    TabRow(selectedTabIndex = pager.currentPage) {
+                        listOf(
+                            stringResource(R.string.icon_gallery_tab_icons),
+                            stringResource(R.string.icon_gallery_tab_custom_avatar)
+                        ).forEachIndexed { index, tabTitle ->
+                            Tab(selected = pager.currentPage == index, onClick = {
+                                expanded = false
+                                scope.launch { pager.animateScrollToPage(index) }
+                            }, text = { Text(tabTitle, style = MaterialTheme.typography.titleSmall) })
+                        }
                     }
                 }
                 HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
@@ -232,17 +237,32 @@ fun IconGalleryDialog(
                                 }
                             }
                         }
-                        val icons = AvatarIcons.ALL.filter { item -> when (filter) {
-                            filterAll -> true
-                            filterFree -> !item.isPro
-                            filterPro -> item.isPro
-                            else -> context.getString(item.category) == filter
-                        } }
+                        val filterPredicate: (com.reater.app.ui.AvatarIconItem) -> Boolean = { item ->
+                            when (filter) {
+                                filterAll -> true
+                                filterFree -> !item.isPro
+                                filterPro -> item.isPro
+                                else -> context.getString(item.category) == filter
+                            }
+                        }
+                        val groupedSections: List<Pair<Int, List<com.reater.app.ui.AvatarIconItem>>> = if (prioritizeRuleIcons) {
+                            buildList {
+                                val ruleMatches = AvatarIcons.RULE_ICONS.filter(filterPredicate)
+                                if (ruleMatches.isNotEmpty()) {
+                                    add(R.string.smart_collection_icon_smart_rule to ruleMatches)
+                                }
+                                (AvatarIcons.FREE + AvatarIcons.PRO).filter(filterPredicate)
+                                    .groupBy { it.category }
+                                    .forEach { (cat, entries) -> add(cat to entries) }
+                            }
+                        } else {
+                            AvatarIcons.ALL.filter(filterPredicate).groupBy { it.category }.toList()
+                        }
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(bottom = 16.dp)
                         ) {
-                            icons.groupBy { it.category }.forEach { (category, entries) ->
+                            groupedSections.forEach { (category, entries) ->
                                 item(key = "section_$category") {
                                     Text(
                                         stringResource(category),

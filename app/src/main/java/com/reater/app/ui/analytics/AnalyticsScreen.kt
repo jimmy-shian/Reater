@@ -63,7 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reater.app.R
-import com.reater.app.ui.MainViewModel
+import com.reater.app.ui.main.MainViewModel
 import com.reater.app.ui.components.shortDayLabel
 
 @Composable

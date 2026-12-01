@@ -125,7 +125,7 @@ import com.reater.app.data.local.entity.CommentEntity
 import com.reater.app.data.local.entity.ItemDetail
 import com.reater.app.data.remote.FetchedMedia
 import com.reater.app.data.remote.FetchedMediaJson
-import com.reater.app.ui.MainViewModel
+import com.reater.app.ui.main.MainViewModel
 import com.reater.app.ui.MediaViewerDialog
 import com.reater.app.ui.ViewerMedia
 import com.reater.app.ui.components.CategoryBadge

@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -102,31 +104,11 @@ import com.reater.app.data.remote.threads.ThreadsWebResolver
 import com.reater.app.ui.AvatarIcons
 import com.reater.app.ui.components.DismissFocusOnScroll
 import com.reater.app.ui.components.dismissFocusOnTap
+import com.reater.app.ui.components.formatDurationSeconds
+import com.reater.app.ui.components.formatFileSizeMb
+import com.reater.app.ui.components.formatTransferSpeed
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
-
-private fun formatMediaBytes(bytes: Long): String {
-    if (bytes <= 0) return "0 MB"
-    val mb = bytes / (1024f * 1024f)
-    return String.format(java.util.Locale.US, "%.1f MB", mb)
-}
-
-private fun formatMediaEta(seconds: Long): String {
-    if (seconds <= 0) return "0:00"
-    val m = seconds / 60
-    val s = seconds % 60
-    return String.format(java.util.Locale.US, "%d:%02d", m, s)
-}
-
-private fun formatMediaSpeed(speedBps: Long): String {
-    if (speedBps <= 0) return ""
-    val kb = speedBps / 1024f
-    return if (kb >= 1024f) {
-        String.format(java.util.Locale.US, "%.1f MB/s", kb / 1024f)
-    } else {
-        String.format(java.util.Locale.US, "%.0f KB/s", kb)
-    }
-}
 
 @AndroidEntryPoint
 class ShareSaveActivity : ComponentActivity() {
@@ -134,6 +116,10 @@ class ShareSaveActivity : ComponentActivity() {
     private val viewModel: ShareSaveViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
 
         if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") {
@@ -546,9 +532,9 @@ fun ShareSaveScreen(
                         state.webResolving -> stringResource(R.string.status_web_resolving)
                         state.fetchStatusMessage.isNotBlank() -> {
                             if (isDownloading && state.mediaBytesTotal > 0) {
-                                val etaText = if (state.mediaEtaSeconds > 0) stringResource(R.string.share_eta_prefix, formatMediaEta(state.mediaEtaSeconds)) else ""
-                                val speedText = if (state.mediaSpeedBps > 0) " (${formatMediaSpeed(state.mediaSpeedBps)})" else ""
-                                stringResource(R.string.status_downloading_media, state.mediaDownloadedCount, state.mediaTotalCount, formatMediaBytes(state.mediaBytesDownloaded), formatMediaBytes(state.mediaBytesTotal), etaText, speedText)
+                                val etaText = if (state.mediaEtaSeconds > 0) stringResource(R.string.share_eta_prefix, formatDurationSeconds(state.mediaEtaSeconds)) else ""
+                                val speedText = if (state.mediaSpeedBps > 0) " (${formatTransferSpeed(state.mediaSpeedBps)})" else ""
+                                stringResource(R.string.status_downloading_media, state.mediaDownloadedCount, state.mediaTotalCount, formatFileSizeMb(state.mediaBytesDownloaded), formatFileSizeMb(state.mediaBytesTotal), etaText, speedText)
                             } else {
                                 state.fetchStatusMessage
                             }
