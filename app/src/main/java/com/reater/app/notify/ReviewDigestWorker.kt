@@ -16,6 +16,8 @@ import com.reater.app.data.local.AppDatabase.Companion.MIGRATION_7_8
 import com.reater.app.data.local.AppDatabase.Companion.MIGRATION_8_9
 import com.reater.app.data.local.AppDatabase.Companion.MIGRATION_9_10
 import com.reater.app.data.local.AppDatabase.Companion.MIGRATION_10_11
+import com.reater.app.data.repository.SettingsRepository
+import kotlinx.coroutines.flow.first
 
 /**
  * 每日回顧 Worker：未讀數 > 0 才推播，並選一篇未讀文章為主。
@@ -27,6 +29,18 @@ class ReviewDigestWorker(
 
     override suspend fun doWork(): Result {
         return try {
+            val settingsRepo = SettingsRepository(appContext)
+            val enabled = settingsRepo.reviewDigestEnabled.first()
+            val hour = settingsRepo.reviewDigestHour.first()
+            if (!enabled) {
+                NotifyCenter.cancelReviewDigestAlarm(appContext)
+                return Result.success()
+            }
+            // 僅在手機目前本地時間已達設定時段且今日尚未推播時送出，防止 WorkManager 提前或因時區偏移誤觸發
+            if (!NotifyCenter.shouldDispatchReviewDigestNow(appContext, hour)) {
+                NotifyCenter.scheduleReviewDigestAlarm(appContext, hour)
+                return Result.success()
+            }
             val db = Room.databaseBuilder(
                 appContext, AppDatabase::class.java, "reater_database.db"
             ).setDriver(BundledSQLiteDriver())
@@ -39,6 +53,8 @@ class ReviewDigestWorker(
             } finally {
                 db.close()
             }
+            NotifyCenter.markReviewDigestDispatchedToday(appContext)
+            NotifyCenter.scheduleReviewDigestAlarm(appContext, hour, forceTomorrow = true)
             if (unread > 0) {
                 NotifyCenter.postReviewDigest(appContext, unread, latestItem)
             }

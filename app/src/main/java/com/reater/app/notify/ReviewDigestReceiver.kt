@@ -45,11 +45,18 @@ class ReviewDigestReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // 重新排定下一次（確保每天固定小時整點觸發，避免時間漂移）
-                NotifyCenter.scheduleReviewDigestAlarm(appContext, hour)
+                // 若是時區/系統時間變更、開機或更新，依目前手機本地時間重新排程 Alarm 與 WorkManager
+                if (action != NotifyCenter.ACTION_TRIGGER_REVIEW_DIGEST) {
+                    NotifyCenter.rescheduleReviewDigest(appContext, true, hour)
+                    return@launch
+                }
 
-                // 若是定時觸發通知
-                if (action == NotifyCenter.ACTION_TRIGGER_REVIEW_DIGEST) {
+                // 定時觸發通知：先驗證目前手機本地時間已達排程時段且今日尚未推播
+                val shouldDispatch = NotifyCenter.shouldDispatchReviewDigestNow(appContext, hour)
+                // 重新排定下一次（若本次已達觸發視窗則固定續排明天，避免提早幾秒觸發導致重複）
+                NotifyCenter.scheduleReviewDigestAlarm(appContext, hour, forceTomorrow = shouldDispatch)
+
+                if (shouldDispatch) {
                     val db = Room.databaseBuilder(
                         appContext, AppDatabase::class.java, "reater_database.db"
                     ).setDriver(BundledSQLiteDriver())
@@ -67,6 +74,7 @@ class ReviewDigestReceiver : BroadcastReceiver() {
                         db.close()
                     }
 
+                    NotifyCenter.markReviewDigestDispatchedToday(appContext)
                     if (unreadCount > 0) {
                         NotifyCenter.postReviewDigest(appContext, unreadCount, latestItem)
                     }

@@ -21,8 +21,12 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.reater.app.R
+import com.reater.app.data.local.ReviewDigestPrefs
 import com.reater.app.ui.MainActivity
-import java.util.Calendar
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 /**
@@ -204,7 +208,47 @@ object NotifyCenter {
         WorkManager.getInstance(context).cancelUniqueWork("$UNREAD_WORK-$itemId")
     }
 
-    fun scheduleReviewDigestAlarm(context: Context, hour: Int) {
+    /** 依手機目前系統時區計算下一個目標整點時間（毫秒 epoch）。 */
+    internal fun nextLocalDigestTriggerMillis(
+        hour: Int,
+        now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
+        forceTomorrow: Boolean = false
+    ): Long {
+        val clampedHour = hour.coerceIn(0, 23)
+        val zone = now.zone
+        val targetDate = if (forceTomorrow) now.toLocalDate().plusDays(1) else now.toLocalDate()
+        var target = ZonedDateTime.of(targetDate, LocalTime.of(clampedHour, 0), zone)
+        if (!forceTomorrow && !target.isAfter(now)) {
+            target = ZonedDateTime.of(now.toLocalDate().plusDays(1), LocalTime.of(clampedHour, 0), zone)
+        }
+        return target.toInstant().toEpochMilli()
+    }
+
+    /** 檢查目前手機本地時間是否已到達設定推播時段且今日尚未推播，避免 WorkManager 漂移或時區誤觸發。 */
+    fun shouldDispatchReviewDigestNow(
+        context: Context,
+        configuredHour: Int,
+        now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())
+    ): Boolean {
+        val todayKey = now.toLocalDate().toString()
+        if (ReviewDigestPrefs.getLastDispatchedDate(context) == todayKey) {
+            return false
+        }
+        val clampedHour = configuredHour.coerceIn(0, 23)
+        val scheduledToday = ZonedDateTime.of(now.toLocalDate(), LocalTime.of(clampedHour, 0), now.zone)
+        // 允許提早最多 2 分鐘（AlarmManager 精度誤差），且僅在設定時間之後的當日視窗內送出
+        val earliestAllowed = scheduledToday.minusMinutes(2)
+        return !now.isBefore(earliestAllowed)
+    }
+
+    fun markReviewDigestDispatchedToday(
+        context: Context,
+        today: LocalDate = ZonedDateTime.now(ZoneId.systemDefault()).toLocalDate()
+    ) {
+        ReviewDigestPrefs.setLastDispatchedDate(context, today.toString())
+    }
+
+    fun scheduleReviewDigestAlarm(context: Context, hour: Int, forceTomorrow: Boolean = false) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(context, ReviewDigestReceiver::class.java).apply {
             action = ACTION_TRIGGER_REVIEW_DIGEST
@@ -216,30 +260,21 @@ object NotifyCenter {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val now = Calendar.getInstance()
-        val target = (now.clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now.timeInMillis) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
+        val triggerAtMillis = nextLocalDigestTriggerMillis(hour = hour, forceTomorrow = forceTomorrow)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
                 } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
                 }
             } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             }
         } catch (_: SecurityException) {
             try {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             } catch (_: Exception) {}
         }
     }
@@ -261,7 +296,7 @@ object NotifyCenter {
         }
     }
 
-    /** 每日回顧：以 AlarmManager 準時喚醒為準，輔以 WorkManager 備援 */
+    /** 每日回顧：以手機本地時區的 AlarmManager 準時喚醒為準，輔以 WorkManager 備援 */
     fun rescheduleReviewDigest(context: Context, enabled: Boolean, hour: Int) {
         if (!enabled) {
             cancelReviewDigestAlarm(context)
@@ -269,19 +304,14 @@ object NotifyCenter {
             return
         }
 
-        // 1. AlarmManager 精準定時
+        val now = ZonedDateTime.now(ZoneId.systemDefault())
+        val triggerAtMillis = nextLocalDigestTriggerMillis(hour = hour, now = now)
+
+        // 1. AlarmManager 依手機本地時區定時
         scheduleReviewDigestAlarm(context, hour)
 
-        // 2. WorkManager 週期性備援
-        val now = Calendar.getInstance()
-        val target = (now.clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now.timeInMillis) add(Calendar.DAY_OF_YEAR, 1)
-        }
-        val delayMin = ((target.timeInMillis - now.timeInMillis) / 60000).coerceAtLeast(1)
+        // 2. WorkManager 週期性備援（延後 5 分鐘作為 Alarm 未觸發時的備援，並由 Worker 驗證本地時段）
+        val delayMin = (((triggerAtMillis - now.toInstant().toEpochMilli()) / 60000L) + 5L).coerceAtLeast(1L)
         val req = PeriodicWorkRequestBuilder<ReviewDigestWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(delayMin, TimeUnit.MINUTES)
             .build()
