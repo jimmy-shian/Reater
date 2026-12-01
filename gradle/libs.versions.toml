@@ -1,5 +1,5 @@
 [versions]
-agp = "8.10.1"
+agp = "9.5.1"
 kotlin = "2.3.21"
 coreKtx = "1.15.0"
 lifecycleRuntimeKtx = "2.8.7"
@@ -8,7 +8,7 @@ composeBom = "2024.11.00"
 room3 = "3.0.3"
 sqlite = "2.7.1"
 ksp = "2.3.9"
-hilt = "2.58"
+hilt = "2.60.1"
 hiltNavigationCompose = "1.2.0"
 navigationCompose = "2.8.4"
 okhttp = "4.12.0"
@@ -70,7 +70,6 @@ androidx-billing-ktx = { group = "com.android.billingclient", name = "billing-kt
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }

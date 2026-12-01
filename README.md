@@ -6,7 +6,7 @@ Threads 稍後閱讀 APP，將貼文、留言、圖片、影片與文字附件�
   <img src="app/src/main/ic_launcher-web.png" alt="Reater APP 圖示：書頁與鋼筆" width="192" />
 </p>
 
-目前版本：**1.0.4** · Android **8.0 以上**
+Android **8.0 以上**
 
 ## APP 功能
 
@@ -48,10 +48,9 @@ API Key 使用 Tink 加密儲存在裝置。備份包含收藏內容與授權資
 | 項目 | 設定 |
 | --- | --- |
 | 套件名稱 | `com.reater.app` |
-| APP 版本 | `versionName = "1.0.4"`、`versionCode = 4` |
 | Android SDK | min 26、compile / target 36 |
 | Java / Kotlin JVM | 21 |
-| Gradle / Android Gradle Plugin | 8.11.1 / 8.10.1 |
+| Gradle / Android Gradle Plugin | 9.6.1 / 9.5.1 |
 | Kotlin | 2.3.21 |
 | 介面 | Jetpack Compose、Material 3 |
 | 本機資料 | Room 3、Bundled SQLite、DataStore |
@@ -96,7 +95,7 @@ Release 編譯產物：`app/build/outputs/apk/release/app-release-unsigned.apk`�
 
 ### Windows BAT 編譯與簽署
 
-`build-release.bat` 執行 clean、release 編譯、zipalign、簽署與簽章驗證，將成品輸出至根目錄 `Reater-v1.0.4.apk`。簽署設定來自目前命令列環境變數：
+`build-release.bat` 執行 clean、release 編譯、zipalign、簽署與簽章驗證，將成品輸出至根目錄 `Reater-v<版本號>.apk`（版本號取自 `app/build.gradle.kts`）。簽署設定來自目前命令列環境變數：
 
 | 變數 | 用途 |
 | --- | --- |
@@ -125,18 +124,18 @@ Release 編譯產物：`app/build/outputs/apk/release/app-release-unsigned.apk`�
 | `REATER_STORE_PASS` | keystore 密碼 |
 | `REATER_KEY_PASS` | key 密碼 |
 
-雲端沿用本機 release keystore、key 別名及密碼；workflow 會核對 APK 簽署憑證的 SHA-256，確保與本機版本一致，維持覆蓋更新的簽章相容性。Android 也會檢查套件名稱與版本號，1.0.4 使用相同套件名稱並遞增 versionCode。以下指令將 Base64 複製到剪貼簿，貼入 GitHub secret：
+雲端沿用本機 release keystore、key 別名及密碼；workflow 會核對 APK 簽署憑證的 SHA-256，確保與本機版本一致，維持覆蓋更新的簽章相容性。Android 也會檢查套件名稱與版本號，更新版使用相同套件名稱並遞增 versionCode。以下指令將 Base64 複製到剪貼簿，貼入 GitHub secret：
 
 ```powershell
 [Convert]::ToBase64String([IO.File]::ReadAllBytes($env:REATER_KEYSTORE_PATH)) | Set-Clipboard
 ```
 
-`.github/workflows/release-apk.yml` 由推送 `v主版號.次版號.修訂號` tag 觸發，例如 `v1.0.4`。GitHub Actions 使用 Ubuntu 與 JDK 21，依序執行：
+`.github/workflows/release-apk.yml` 由推送 `v主版號.次版號.修訂號` tag 觸發，例如 `v1.2.3`。GitHub Actions 使用 Ubuntu 與 JDK 21，依序執行：
 
 1. 核對 tag 與 `versionName`，驗證必要 secrets。
 2. 安裝 SDK、執行單元測試並編譯 release APK。
 3. 對齊 APK、使用 release keystore 簽署並驗證簽章。
-4. 產生 `Reater-v1.0.4.apk` 與 `.apk.sha256`，上傳至 Actions artifact，保留 30 天。
+4. 產生 `Reater-v1.2.3.apk` 與 `.apk.sha256`，上傳至 Actions artifact，保留 30 天。
 5. 建立對應 GitHub Release 並附加 APK 與校驗檔；重新執行會更新同名附件。
 
 成品可在 **Actions → Build and release APK → 對應執行紀錄 → Artifacts** 或 **Releases → 對應版本** 下載。發布工作使用該次執行的 `GITHUB_TOKEN` 與 `contents: write` 權限。
@@ -150,9 +149,9 @@ Release 編譯產物：`app/build/outputs/apk/release/app-release-unsigned.apk`�
 發版時先更新 `app/build.gradle.kts` 的 `versionName` 與遞增 `versionCode`，將本次發版內容完成 commit，再於該 commit 建立 annotated tag。以下為提交完成後的發版指令：
 
 ```powershell
-git tag -a v1.0.4 -m "Reater 1.0.4"
+git tag -a v1.2.3 -m "Reater 1.2.3"
 git push origin master
-git push origin v1.0.4
+git push origin v1.2.3
 ```
 
 推送 tag 後，GitHub Actions 會從 tag 指向的 commit 編譯 APK。
