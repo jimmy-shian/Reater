@@ -17,8 +17,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +44,7 @@ import com.google.android.gms.ads.nativead.MediaView
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
 import com.reater.app.R
+import com.reater.app.data.local.AdBypassPrefs
 import kotlinx.coroutines.delay
 
 /** 統一倒數長度（秒） */
@@ -64,13 +67,9 @@ private const val BACKDOOR_CLICKS = 5
 @Composable
 fun SplashAdOverlay(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("yesolve_prefs", Context.MODE_PRIVATE) }
     val isBypassed = remember {
         val token = context.getString(com.reater.app.R.string.ad_bypass_reset_token)
-        if (token.isNotEmpty() && prefs.getString("yesolve_ad_bypass_reset_token", "") != token) {
-            prefs.edit().putBoolean("yesolve_ad_bypass", false).putString("yesolve_ad_bypass_reset_token", token).apply()
-        }
-        prefs.getBoolean("yesolve_ad_bypass", false)
+        AdBypassPrefs.isBypassedWithResetCheck(context, token)
     }
 
     if (isBypassed) {
@@ -79,10 +78,19 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
     }
 
     val scheme = MaterialTheme.colorScheme
+    val isDark = com.reater.app.ui.theme.LocalReaterExtendedColors.current.isDark
     var countdown by remember { mutableStateOf(AD_DURATION) }
     val splashActive = remember { mutableStateOf(true) }
     var clickTimestamps by remember { mutableStateOf(listOf<Long>()) }
     val nativeAd = remember { mutableStateOf<NativeAd?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            splashActive.value = false
+            nativeAd.value?.destroy()
+            nativeAd.value = null
+        }
+    }
 
     // 載入 AdMob 原生進階廣告：素材將渲染在貼文卡的內嵌內容塊（= 廣告槽）
     LaunchedEffect(Unit) {
@@ -119,7 +127,7 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
         clickTimestamps = recent
         if (recent.size >= BACKDOOR_CLICKS) {
             splashActive.value = false
-            prefs.edit().putBoolean("yesolve_ad_bypass", true).apply()
+            AdBypassPrefs.enableBypass(context)
             onDismiss()
         }
     }
@@ -144,12 +152,12 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
                 indication = null,
                 onClick = {}
             )
-            .padding(horizontal = 18.dp, vertical = 22.dp)
+            .systemBarsPadding()
+            .displayCutoutPadding()
+            .padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.Center),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ── 頂列：App 識別 + 倒數 chip（後門觸發點 ①） ──
@@ -215,18 +223,31 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
             }
 
             // ── Threads 貼文卡（後門觸發點 ②） ──
-            Card(
+            // 置於獨立彈性容器內並支援內容過高時捲動，避免遮擋頂列、進度條、署名或系統導覽列
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = triggerBackdoor
-                    ),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.5.dp)
+                    .weight(1f),
+                contentAlignment = Alignment.Center
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = triggerBackdoor
+                            ),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = scheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.5.dp)
+                    ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     // 貼文卡標頭：讀取狀態膠囊 + 作者 + SPONSORED（= PostCard 標頭）
                     Row(
@@ -303,7 +324,7 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
                         AndroidView(
                             modifier = Modifier.fillMaxWidth(),
                             factory = { ctx ->
-                                buildNativeAdSlotView(ctx, loadedAd)
+                                buildNativeAdSlotView(ctx, loadedAd, isDark)
                             }
                         )
                     } else {
@@ -315,8 +336,8 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 240.dp)
-                                    .padding(horizontal = 14.dp, vertical = 26.dp),
+                                    .heightIn(min = 200.dp)
+                                    .padding(horizontal = 14.dp, vertical = 22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterVertically)
                             ) {
@@ -387,6 +408,8 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
                         )
                     }
                 }
+                }
+                }
             }
 
             // ── 倒數進度（= Material 3 LinearProgressIndicator） ──
@@ -396,32 +419,30 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
                 color = scheme.primary,
                 trackColor = scheme.surfaceVariant,
             )
-        }
 
-        // ── 署名 ──
-        Text(
-            text = "yesolve studio",
-            color = scheme.outline.copy(alpha = 0.7f),
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-        )
+            // ── 署名（獨立置於進度條下方、系統導覽列安全區內，避免與進度條重疊） ──
+            Text(
+                text = "yesolve studio",
+                color = scheme.outline.copy(alpha = 0.7f),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+        }
     }
 }
 
 /**
  * 程式化建立 NativeAdView 槽（放在貼文卡的內嵌內容塊位置）。
  * 必須先註冊 asset views 再 setNativeAd，Google 才會記錄曝光與點擊。
- * 卡片底色跟隨系統淺色／深色主題。
+ * 卡片底色跟隨 App 淺色／深色主題。
  */
-private fun buildNativeAdSlotView(context: Context, ad: NativeAd): View {
+private fun buildNativeAdSlotView(context: Context, ad: NativeAd, isDark: Boolean? = null): View {
     val density = context.resources.displayMetrics.density
     fun dp(v: Int) = Math.round(v * density)
     val pad = dp(12)
 
-    val dark = isDarkThemeApprox(context)
+    val dark = isDark ?: isDarkThemeApprox(context)
     val bodyColor = android.graphics.Color.parseColor(if (dark) "#D1D5DB" else "#374151")
     val titleColor = if (dark) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#111827")
     val surfaceColor = if (dark) android.graphics.Color.parseColor("#111827") else android.graphics.Color.parseColor("#F4F4F5")
@@ -479,7 +500,7 @@ private fun buildNativeAdSlotView(context: Context, ad: NativeAd): View {
 
     ad.mediaContent?.let { mediaContent ->
         val aspectRatio = if (mediaContent.aspectRatio > 0f) mediaContent.aspectRatio else 1.77f
-        val mediaHeight = (280f / aspectRatio).coerceIn(140f, 220f).dp(density)
+        val mediaHeight = (280f / aspectRatio).coerceIn(130f, 190f).dp(density)
         mediaView = MediaView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, mediaHeight
