@@ -40,6 +40,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.reater.app.R
+import com.reater.app.data.media.MediaExportManager
 import com.reater.app.ui.player.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -95,45 +96,6 @@ fun MediaViewerDialog(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false
     )) {
         val dismissCallback by rememberUpdatedState(onDismiss)
-        // 向下滑動關閉：whole-viewer 共用位移，圖片未放大 / 影片皆可觸發
-        var dismissOffsetY by remember { mutableFloatStateOf(0f) }
-        var dismissHeightPx by remember { mutableIntStateOf(1) }
-        var dismissSettling by remember { mutableStateOf(false) }
-        fun updateDismissDrag(delta: Float) {
-            if (dismissSettling) return
-            val resistance = 1f + abs(dismissOffsetY) / (dismissHeightPx * 0.5f).coerceAtLeast(1f)
-            dismissOffsetY += delta / resistance
-        }
-        fun endDismissDrag(velocityY: Float = 0f) {
-            if (dismissSettling) return
-            // 支援「向上」與「向下」滑動關閉檢視器
-            val shouldDismissDown = dismissOffsetY > dismissHeightPx * 0.18f ||
-                (dismissOffsetY > dismissHeightPx * 0.06f && velocityY > 1200f)
-            val shouldDismissUp = dismissOffsetY < -dismissHeightPx * 0.18f ||
-                (dismissOffsetY < -dismissHeightPx * 0.06f && velocityY < -1200f)
-            val shouldDismiss = shouldDismissDown || shouldDismissUp
-
-            if (!shouldDismiss && abs(dismissOffsetY) <= 0.5f) {
-                dismissOffsetY = 0f
-                return
-            }
-            dismissSettling = true
-            scope.launch {
-                try {
-                    val anim = Animatable(dismissOffsetY)
-                    if (shouldDismiss) {
-                        val target = if (shouldDismissDown) dismissHeightPx.toFloat() else -dismissHeightPx.toFloat()
-                        anim.animateTo(target, tween(220)) { dismissOffsetY = value }
-                        dismissCallback()
-                    } else {
-                        anim.animateTo(0f, spring(dampingRatio = 0.82f)) { dismissOffsetY = value }
-                    }
-                } finally {
-                    dismissSettling = false
-                }
-            }
-        }
-        val dismissAlpha = (1f - abs(dismissOffsetY) / dismissHeightPx.toFloat() * 1.6f).coerceIn(0f, 1f)
         val view = LocalView.current
         // B方案動態：橫向強制多留側邊，縱/橫向旋轉即時重算
         val viewerIsLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -144,21 +106,18 @@ fun MediaViewerDialog(
             if (!media[pager.currentPage].isVideo) setFullscreenSystemBarsVisible(window, controlsVisible, activity)
         }
         DisposableEffect(window, activity) { onDispose { setFullscreenSystemBarsVisible(window, true, activity) } }
-        Box(Modifier.fillMaxSize()
-            .onSizeChanged { dismissHeightPx = it.height.coerceAtLeast(1) }
-            .background(Color.Black.copy(alpha = dismissAlpha))) {
+        DismissibleFullscreenContainer(
+            onDismiss = dismissCallback,
+            applyTransformToContent = false
+        ) { dismissState ->
             HorizontalPager(
                 state = pager,
-                modifier = Modifier.fillMaxSize()
-                    .graphicsLayer {
-                        translationY = dismissOffsetY
-                        // 下滑/上滑時微微縮小，提示可放手關閉
-                        val s = (1f - abs(dismissOffsetY) / dismissHeightPx.toFloat() * 0.12f).coerceIn(0.88f, 1f)
-                        scaleX = s; scaleY = s
-                        alpha = dismissAlpha
-                    },
-                userScrollEnabled = !dismissSettling && dismissOffsetY == 0f,
-                key = { it }) { page ->
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dismissibleContentGraphicsLayer(dismissState),
+                userScrollEnabled = dismissState.isIdle,
+                key = { it }
+            ) { page ->
                 val item = media[page]
                 if (item.isVideo && pager.currentPage == page) {
                     FullscreenVideoViewer(
@@ -179,13 +138,15 @@ fun MediaViewerDialog(
                             com.reater.app.domain.AudioMetaStore.pickJson(audioMetaJsonByUrl, item.remoteUrl)
                         } else "",
                         refreshAudioSources = refreshAudioSources,
-                        onDismissDrag = { updateDismissDrag(it) },
-                        onDismissEnd = { endDismissDrag(it) },
+                        onDismissDrag = dismissState::updateDrag,
+                        onDismissEnd = dismissState::endDrag,
                         onClose = { _, _, _ -> dismissCallback() }
                     )
                 } else if (!item.isVideo) {
                     var edgeDrag by remember { mutableFloatStateOf(0f) }
-                    ZoomableViewerImage(item, onTap = { controlsVisible = !controlsVisible },
+                    ZoomableViewerImage(
+                        item,
+                        onTap = { controlsVisible = !controlsVisible },
                         onEdgeDrag = { delta ->
                             edgeDrag += delta
                             pager.dispatchRawDelta(-delta)
@@ -197,8 +158,9 @@ fun MediaViewerDialog(
                             scope.launch { pager.animateScrollToPage(target) }
                             edgeDrag = 0f
                         },
-                        onDismissDrag = { updateDismissDrag(it) },
-                        onDismissEnd = { endDismissDrag(it) })
+                        onDismissDrag = dismissState::updateDrag,
+                        onDismissEnd = dismissState::endDrag
+                    )
                 }
             }
             if (!media[pager.currentPage].isVideo) {
@@ -219,7 +181,7 @@ fun MediaViewerDialog(
                         OutlinedButton(
                             onClick = { scope.launch {
                             val item = media[pager.currentPage]
-                            saveMediaToGalleryWithFeedback(context, false, item.localPath, item.remoteUrl)
+                            MediaExportManager.saveMediaToGalleryWithFeedback(context, false, item.localPath, item.remoteUrl)
                             } },
                             modifier = Modifier.height(48.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
@@ -391,9 +353,7 @@ private fun ZoomableViewerImage(
 
 /**
  * 把圖片存到系統相簿（Pictures/Reater）。
- * API 29+ 走 MediaStore（免權限）；以下版本存 App 外部 Pictures 並提示路徑。
+ * 委託 MediaExportManager 統一處理 MediaStore / MediaScanner 寫入。
  */
-fun saveImageToGallery(context: Context, media: ViewerMedia): Boolean {
-    val src: File = media.localFileOrNull() ?: return false
-    return com.reater.app.ui.player.copyFileToGallery(context, src, isVideo = false)
-}
+fun saveImageToGallery(context: Context, media: ViewerMedia): Boolean =
+    MediaExportManager.saveImageToGallery(context, media.localFileOrNull())

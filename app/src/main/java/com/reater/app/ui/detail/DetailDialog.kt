@@ -133,6 +133,7 @@ import com.reater.app.ui.components.CategoryDropdown
 import com.reater.app.ui.components.LinkifiedText
 import com.reater.app.ui.components.CopyableTextBlock
 import com.reater.app.domain.TextAttachmentStore
+import com.reater.app.domain.ThreadChainParser
 import com.reater.app.ui.components.formatSavedTime
 import com.reater.app.ui.feed.formatPostShareText
 import com.reater.app.ui.player.InlineVideoPlayer
@@ -141,210 +142,10 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
-private data class ThreadPostBlock(
-    val author: String,
-    val isParent: Boolean,
-    val body: String,
-    /** 區塊標籤：「母文」/「分享」，主文為 null */
-    val label: String? = null,
-    val isVerified: Boolean = false
-)
-
-/** 母文前綴：【母文 @author】 */
-private val THREAD_ROOT_PREFIX = Regex("""^【母文\s*@([^】]+)】""")
-
-/**
- * 分享分隔線（必須自成一行）：--- 分享 @handle ---
- * handle 允許點/底線/連字號；行尾僅允許空白，內文裡的零散 --- 不會誤判。
- */
-private val THREAD_SHARE_SEP =
-    Regex("""(?m)^[ \t]*---[ \t]*分享[ \t]*@([^\r\n]+?)[ \t]*---[ \t]*\r?$""")
-
-/**
- * 解析螺紋鏈為有序區塊（母文 → … → 主文）。
- *
- * 支援 N 層：「留言的留言」會存成
- * 【母文 @A】a\n\n--- 分享 @B ---\nb\n\n--- 分享 @C ---\nc。
- * 舊版只拆首尾兩層，中間層會殘留成 --- 分享 @B --- 原文（看起來像 3 層亂文）；
- * 此處把每一層都拆成獨立區塊，由 UI 逐塊渲染。
- */
-private fun parseThreadChain(rawBody: String, defaultAuthor: String): List<ThreadPostBlock> {
-    val trimmed = rawBody.trim()
-    if (trimmed.isEmpty()) return listOf(ThreadPostBlock(defaultAuthor, false, ""))
-    val rootMatch = THREAD_ROOT_PREFIX.find(trimmed)
-        ?: return listOf(ThreadPostBlock(defaultAuthor, false, trimmed))
-    val rootAuthor = rootMatch.groupValues[1].trim().trimStart('@').trim()
-    if (rootAuthor.isBlank()) return listOf(ThreadPostBlock(defaultAuthor, false, trimmed))
-    val rest = trimmed.substring(rootMatch.range.last + 1)
-    val seps = THREAD_SHARE_SEP.findAll(rest).toList()
-    if (seps.isEmpty()) {
-        // 只有母文前綴、無分享分隔：單一母文塊（由 UI 當主文渲染，保留媒體/數據列）
-        return listOf(ThreadPostBlock(rootAuthor, true, rest.trim(), label = "母文"))
-    }
-    val blocks = ArrayList<ThreadPostBlock>(seps.size + 1)
-    blocks.add(
-        ThreadPostBlock(
-            author = rootAuthor,
-            isParent = true,
-            body = rest.substring(0, seps[0].range.first).trim(),
-            label = "母文"
-        )
-    )
-    for (i in seps.indices) {
-        var handle = seps[i].groupValues[1].trim().trimStart('@').trim()
-        // 防呆：分隔行 @ 後若夾雜空白，一律取第一段當帳號
-        handle = handle.split(Regex("\\s+")).firstOrNull()?.trim().orEmpty()
-        if (handle.isBlank()) handle = defaultAuthor
-        val start = seps[i].range.last + 1
-        val end = if (i + 1 < seps.size) seps[i + 1].range.first else rest.length
-        val body = rest.substring(start, end).trim()
-        val isLast = (i == seps.lastIndex)
-        blocks.add(
-            ThreadPostBlock(
-                author = handle,
-                isParent = !isLast,
-                body = body,
-                label = if (isLast) null else "分享"
-            )
-        )
-    }
-    // 避免病態堆疊拖慢渲染
-    return blocks.take(6)
-}
-
-/** 區塊標籤顯示：parseThreadChain 的內部標記（「母文」/「分享」）僅供 UI 顯示，此處轉為字串資源（null 視為「分享」） */
+/** 區塊標籤顯示：ThreadChainParser 的內部標記（「母文」/「分享」）僅供 UI 顯示，此處轉為字串資源（null 視為「分享」） */
 @Composable
 private fun blockLabelText(label: String?): String =
     stringResource(if (label == "母文") R.string.detail_block_root_post else R.string.detail_label_share)
-
-/**
- * 留言鏈各區塊媒體歸屬（對應圖3/圖4 錯亂修正）。
- *
- * 新存檔：ThreadPostRepository.buildChainRawJson 已把每層祖先 + 主文各自的
- * remoteUrl 寫進 ItemEntity.rawJsonMin（chainMedia/mainMedia），此處用
- * remoteUrl 反查 MediaEntity（取 localPath 離線檔）逐塊還原。
- * 例：母文 pito 銀晝戰績/裝備/排行圖 → 母文塊；子文 1yuunu2 提問（無圖）→ 空。
- *
- * 舊存檔（rawJsonMin 無 chainMedia，只有合併後的 item.media）：
- * 合併順序恆為「祖先在前、子文在後」，且子留言通常無圖（如黃色盾牌提問），
- * 若仍全掛在最後一塊子文下就會出現「留言配主文圖」。因此舊資料一律把
- * 全部媒體歸還給第一塊母文，主文顯示空並由 UI 標註「舊資料已自動歸位」。
- */
-private fun resolveThreadBlockMedia(
-    item: ItemDetail,
-    blocks: List<ThreadPostBlock>
-): List<List<com.reater.app.data.local.entity.MediaEntity>> {
-    if (blocks.isEmpty()) return emptyList()
-    // 單塊：已存髒資料可能含同內容多變體（多解析度/多碼率存成多列），顯示前先正規化去重
-    if (blocks.size == 1) return listOf(
-        com.reater.app.data.remote.MediaDedup.distinctEntities(item.media.sortedBy { it.position })
-    )
-    // 正規化查表：同一內容不同清晰度 URL 視為同一媒體（byUrl 同時支援精確與正規化命中）
-    val byUrlExact = item.media.associateBy { it.remoteUrl }
-    val byUrlNorm = LinkedHashMap<String, com.reater.app.data.local.entity.MediaEntity>()
-    for (m in item.media.sortedBy { it.position }) {
-        byUrlNorm.putIfAbsent(
-            com.reater.app.data.remote.MediaDedup.normalizeKey(m.remoteUrl),
-            m
-        )
-    }
-    fun lookup(url: String): com.reater.app.data.local.entity.MediaEntity? {
-        byUrlExact[url]?.let { return it }
-        return byUrlNorm[com.reater.app.data.remote.MediaDedup.normalizeKey(url)]
-    }
-    try {
-        val raw = item.item.rawJsonMin
-        if (raw.isNotBlank() && raw.contains("chainMedia")) {
-            val root = org.json.JSONObject(raw)
-            val chainArr = root.optJSONArray("chainMedia")
-            val mainArr = root.optJSONArray("mainMedia")
-            if (chainArr != null) {
-                val out = ArrayList<List<com.reater.app.data.local.entity.MediaEntity>>(blocks.size)
-                // 祖先塊：blocks[0..n-2] ← chainMedia[0..]
-                for (i in 0 until blocks.size - 1) {
-                    val urls = chainArr.optJSONObject(i)?.optJSONArray("media")
-                    val list = ArrayList<com.reater.app.data.local.entity.MediaEntity>()
-                    if (urls != null) {
-                        for (j in 0 until urls.length()) {
-                            val u = urls.optString(j).trim()
-                            if (u.isBlank()) continue
-                            lookup(u)?.let { list.add(it) }
-                                ?: run {
-                                    // 離線檔遺失仍用遠端顯示，避免整塊消失
-                                    list.add(
-                                        com.reater.app.data.local.entity.MediaEntity(
-                                            itemId = item.item.id,
-                                            kind = "IMAGE",
-                                            remoteUrl = u,
-                                            localPath = "",
-                                            position = -1
-                                        )
-                                    )
-                                }
-                        }
-                    }
-                    out.add(list)
-                }
-                // 主文塊 ← mainMedia
-                val mainList = ArrayList<com.reater.app.data.local.entity.MediaEntity>()
-                if (mainArr != null) {
-                    for (j in 0 until mainArr.length()) {
-                        val u = mainArr.optString(j).trim()
-                        if (u.isBlank()) continue
-                        lookup(u)?.let { mainList.add(it) }
-                            ?: run {
-                                mainList.add(
-                                    com.reater.app.data.local.entity.MediaEntity(
-                                        itemId = item.item.id,
-                                        kind = "IMAGE",
-                                        remoteUrl = u,
-                                        localPath = "",
-                                        position = -1
-                                    )
-                                )
-                            }
-                    }
-                }
-                out.add(mainList)
-                // 跨塊去重：同一內容同時出現在母文與主文映射時只留首次，避免雙份顯示；
-                // 塊內同內容多變體也只留首個（含已存髒資料）
-                val deduped = ArrayList<List<com.reater.app.data.local.entity.MediaEntity>>(out.size)
-                val seen = LinkedHashSet<String>()
-                for (block in out) {
-                    val kept = ArrayList<com.reater.app.data.local.entity.MediaEntity>(block.size)
-                    for (m in com.reater.app.data.remote.MediaDedup.distinctEntities(block)) {
-                        val key = com.reater.app.data.remote.MediaDedup.normalizeKey(m.remoteUrl)
-                            .ifBlank { m.remoteUrl.trim() }
-                        if (key.isBlank() || !seen.add(key)) continue
-                        kept.add(m)
-                    }
-                    deduped.add(kept)
-                }
-                // 容錯：解析成功但全空、而 item.media 非空（去重/寫入異常）→ 回退舊邏輯
-                if (deduped.flatten().isEmpty() && item.media.isNotEmpty()) {
-                    return listOf(
-                        com.reater.app.data.remote.MediaDedup.distinctEntities(
-                            item.media.sortedBy { it.position }
-                        )
-                    ) +
-                        List(blocks.size - 1) { emptyList<com.reater.app.data.local.entity.MediaEntity>() }
-                }
-                return deduped
-            }
-        }
-    } catch (_: Exception) {
-        // 落到舊資料相容
-    }
-    // 舊資料相容：全部歸還母文（blocks[0]），子文清空（顯示前先去重，避免已存雙份）
-    val sorted = com.reater.app.data.remote.MediaDedup.distinctEntities(item.media.sortedBy { it.position })
-    return listOf(sorted) + List(blocks.size - 1) { emptyList<com.reater.app.data.local.entity.MediaEntity>() }
-}
-
-/** 是否為舊合併資料（無 chainMedia 映射、卻有多塊 + 有媒體）：需顯示歸位提示 */
-private fun isLegacyMergedMedia(item: ItemDetail, blocks: List<ThreadPostBlock>): Boolean {
-    if (blocks.size <= 1 || item.media.isEmpty()) return false
-    return !item.item.rawJsonMin.contains("chainMedia")
-}
 
 private val AVATAR_PALETTE = listOf(
     Color(0xFF8B5D34),
@@ -505,18 +306,20 @@ fun DetailDialog(
         val safeInsets = rememberMediaViewerSafeInsets(dialogWindow, view, controlsVisible = true)
         val noteFocusManager = LocalFocusManager.current
         val noteKeyboard = LocalSoftwareKeyboardController.current
-        val noteImeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val density = LocalDensity.current
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+        val noteImeOpen = imeBottomDp > 0.dp
         SideEffect {
             applyDialogWindowImmersive(dialogWindow, view)
         }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(
             alpha = (0.6f * (1f - abs(dragState.offset) / dragState.containerHeight)).coerceIn(0f, 0.6f)
         )).padding(
-            top = safeInsets.top,
-            bottom = safeInsets.bottom + 8.dp,
+            top = safeInsets.top + 8.dp,
+            bottom = maxOf(safeInsets.bottom, imeBottomDp) + 8.dp,
             start = safeInsets.left,
             end = safeInsets.right
-        ).imePadding().padding(horizontal = 12.dp).dismissFocusOnTap(noteFocusManager), contentAlignment = Alignment.Center) {
+        ).padding(horizontal = 12.dp).dismissFocusOnTap(noteFocusManager), contentAlignment = Alignment.Center) {
         BackHandler(enabled = noteImeOpen) {
             noteFocusManager.clearFocus()
             noteKeyboard?.hide()
@@ -727,7 +530,7 @@ fun DetailDialog(
 
                 // 拆解螺紋鏈：母文 →(中間分享/回覆層)…→ 主文；留言的留言會展開成 N 個區塊
                 val threadChain = remember(item.displayBody, item.item.authorHandle) {
-                    parseThreadChain(item.displayBody, item.item.authorHandle)
+                    ThreadChainParser.parseThreadChain(item.displayBody, item.item.authorHandle)
                 }
                 val mainBlock = threadChain.last()
                 val ancestorBlocks = threadChain.dropLast(1)
@@ -737,7 +540,7 @@ fun DetailDialog(
 
                 // 各區塊媒體歸屬（圖3/圖4 修正：母文圖歸母文，子文圖歸子文；舊資料自動歸位到母文）
                 val blockMediaLists = remember(item.media, item.item.rawJsonMin, threadChain) {
-                    resolveThreadBlockMedia(item, threadChain)
+                    ThreadChainParser.resolveThreadBlockMedia(item, threadChain)
                 }
                 val mainMediaList = blockMediaLists.lastOrNull().orEmpty()
                 // 全螢幕檢視下標基準統一用 viewerSortedMedia（頂層 Dialog 同源），此處扁平去重供判空
@@ -746,7 +549,7 @@ fun DetailDialog(
                 }
                 val hasAnyBlockMedia = viewerFlatMedia.isNotEmpty()
                 val legacyMoved = remember(item.item.rawJsonMin, threadChain, item.media) {
-                    isLegacyMergedMedia(item, threadChain)
+                    ThreadChainParser.isLegacyMergedMedia(item, threadChain)
                 }
 
                 val hasComments = item.comments.isNotEmpty()
@@ -1354,182 +1157,4 @@ fun DetailDialog(
         )
     }
 
-}
-
-/**
- * 音訊（音樂貼文）動態歌詞卡：
- * - 播放中（卡拉OK 模式）：依 PlaybackStateBus 的播放進度，當前行淡入高亮、
- *   離開淡出，並自動捲動置中；播放時自動展開，隱藏展開／收合鈕。
- * - 未播放（靜態模式）：[mm:ss] 逐行時間軸文字，超過 8 行預設收合可展開捲動。
- * 媒體內無 AUDIO 或無歌詞時不顯示。
- */
-@Composable
-private fun BlockAudioLyricsCard(
-    media: List<com.reater.app.data.local.entity.MediaEntity>,
-    audioMetaJsonByUrl: Map<String, String>
-) {
-    val audio = remember(media) { media.firstOrNull { it.kind.equals("AUDIO", true) } }
-    val metaJson = audio?.let { com.reater.app.domain.AudioMetaStore.pickJson(audioMetaJsonByUrl, it.remoteUrl) }.orEmpty()
-    val meta = remember(metaJson) { com.reater.app.domain.AudioMetaStore.decode(metaJson) }
-    if (meta == null || meta.lyrics.isEmpty()) return
-
-    // 播放進度同步：PlaybackStateBus（InlineVideoPlayer／FullscreenVideoViewer 每 300~400ms 回報）
-    val playbackStates by com.reater.app.ui.player.PlaybackStateBus.states.collectAsState()
-    val playbackKey = remember(audio) {
-        com.reater.app.data.remote.MediaDedup.normalizeKey(audio?.remoteUrl.orEmpty())
-    }
-    val snapshot = playbackStates[playbackKey]
-    // 歌詞帶逐行時間軸才啟用卡拉OK（無時間資訊只能靜態顯示）
-    val hasTimeline = remember(meta) { meta.lyrics.any { it.endMs > it.startMs || it.startMs > 0L } }
-    val karaoke = snapshot != null && snapshot.positionMs > 0L && hasTimeline
-    val positionMs = snapshot?.positionMs ?: 0L
-    // 當前行：最後一個 startMs <= 播放位置的行（歌詞依時間排序；第一行開始前高亮第 0 行）
-    val activeIndex = if (karaoke) {
-        meta.lyrics.indexOfLast { it.startMs <= positionMs }.takeIf { it >= 0 } ?: 0
-    } else {
-        -1
-    }
-
-    var expanded by remember(metaJson) { mutableStateOf(meta.lyrics.size <= 8) }
-    // 播放時自動展開成卡拉OK 模式，結束後維持展開由使用者自行收合
-    LaunchedEffect(karaoke) { if (karaoke) expanded = true }
-
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !karaoke && meta.lyrics.size > 8) { expanded = !expanded }
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_music_note),
-                    contentDescription = stringResource(R.string.detail_accessibility_lyrics),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = meta.title.ifBlank { stringResource(R.string.detail_lyrics_title) } +
-                        meta.artist.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty(),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (!karaoke && meta.lyrics.size > 8) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (expanded) stringResource(R.string.detail_button_collapse) else stringResource(R.string.detail_button_expand),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            if (karaoke) {
-                KaraokeLyricsList(meta, activeIndex)
-            } else if (expanded) {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 240.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    for (line in meta.lyrics) {
-                        val sec = (line.startMs.coerceAtLeast(0)) / 1000
-                        Text(
-                            text = "[${sec / 60}:${(sec % 60).toString().padStart(2, '0')}] ${line.text}",
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    text = meta.lyrics.take(6).joinToString("\n") { it.text },
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-    }
-}
-
-/**
- * 卡拉OK 歌詞列表：當前行淡入高亮、離開淡出（已過行最暗、未來行半透明），
- * 行變化時自動捲動讓當前行置中（貼近中央則不打擾，避免抖動）。
- */
-@Composable
-private fun KaraokeLyricsList(
-    meta: com.reater.app.domain.AudioMetaStore.AudioMeta,
-    activeIndex: Int
-) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(activeIndex) {
-        if (activeIndex < 0) return@LaunchedEffect
-        runCatching {
-            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
-            if (info == null) {
-                // 畫面外：先捲到該行（下一輪行變化再置中）
-                listState.animateScrollToItem(activeIndex)
-            } else {
-                val viewport = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
-                if (viewport <= 0) return@runCatching
-                val distance = (info.offset + info.size / 2) - viewport / 2
-                if (abs(distance) <= viewport / 5) return@runCatching
-                listState.animateScrollBy(distance.toFloat(), tween(360))
-            }
-        }
-    }
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(220.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        itemsIndexed(meta.lyrics) { index, line ->
-            val targetAlpha = when {
-                index == activeIndex -> 1f
-                index < activeIndex -> 0.32f
-                else -> 0.55f
-            }
-            // 淡入淡出：進入當前行快速亮起（260ms）、離開慢慢退暗（520ms）
-            val alpha by animateFloatAsState(
-                targetValue = targetAlpha,
-                animationSpec = tween(durationMillis = if (index == activeIndex) 260 else 520),
-                label = "lyricsAlpha$index"
-            )
-            val targetColor = if (index == activeIndex) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant
-            val color by animateColorAsState(
-                targetValue = targetColor,
-                animationSpec = tween(durationMillis = 400),
-                label = "lyricsColor$index"
-            )
-            Text(
-                text = line.text,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = if (index == activeIndex) FontWeight.SemiBold else FontWeight.Normal,
-                color = color,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { this.alpha = alpha }
-            )
-        }
-    }
 }
