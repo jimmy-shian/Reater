@@ -68,13 +68,22 @@ class SettingsRepository @Inject constructor(
 
     private val aead: Aead by lazy {
         AeadConfig.register()
-        val keysetHandle = AndroidKeysetManager.Builder()
-            .withSharedPref(context, "tink_keyset", "reater_key_prefs")
-            .withKeyTemplate(KeyTemplates.get("AES256_GCM"))
-            .withMasterKeyUri("android-keystore://reater_master_key")
-            .build()
-            .keysetHandle
-        keysetHandle.getPrimitive(Aead::class.java)
+        fun buildKeyset(): Aead {
+            val keysetHandle = AndroidKeysetManager.Builder()
+                .withSharedPref(context, "tink_keyset", "reater_key_prefs")
+                .withKeyTemplate(KeyTemplates.get("AES256_GCM"))
+                .withMasterKeyUri("android-keystore://reater_master_key")
+                .build()
+                .keysetHandle
+            return keysetHandle.getPrimitive(Aead::class.java)
+        }
+        try {
+            buildKeyset()
+        } catch (_: Exception) {
+            // 舊 keyset 與 Android Keystore 不一致（例如系統還原後）時重建，避免後續無法儲存新 Key
+            context.getSharedPreferences("reater_key_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            buildKeyset()
+        }
     }
 
     val selectedModel: Flow<String> = context.dataStore.data.map { prefs ->
@@ -223,11 +232,14 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun setOpenAiApiKey(apiKey: String) {
-        val encryptedBase64 = if (apiKey.isNotBlank()) {
-            val ciphertext = aead.encrypt(apiKey.toByteArray(StandardCharsets.UTF_8), null)
-            Base64.getEncoder().encodeToString(ciphertext)
-        } else {
-            ""
+        val trimmed = apiKey.trim()
+        val encryptedBase64 = withContext(Dispatchers.IO) {
+            if (trimmed.isNotBlank()) {
+                val ciphertext = aead.encrypt(trimmed.toByteArray(StandardCharsets.UTF_8), null)
+                Base64.getEncoder().encodeToString(ciphertext)
+            } else {
+                ""
+            }
         }
         context.dataStore.edit { prefs ->
             prefs[KEY_ENCRYPTED_API_KEY] = encryptedBase64
@@ -237,11 +249,13 @@ class SettingsRepository @Inject constructor(
     suspend fun getOpenAiApiKey(): String? {
         val encrypted = context.dataStore.data.first()[KEY_ENCRYPTED_API_KEY]
             ?.takeIf(String::isNotBlank) ?: return null
-        return runCatching {
-            val rawBytes = Base64.getDecoder().decode(encrypted)
-            val decrypted = aead.decrypt(rawBytes, null)
-            String(decrypted, StandardCharsets.UTF_8)
-        }.getOrNull()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val rawBytes = Base64.getDecoder().decode(encrypted)
+                val decrypted = aead.decrypt(rawBytes, null)
+                String(decrypted, StandardCharsets.UTF_8)
+            }.getOrNull()
+        }
     }
 
     suspend fun setCustomBaseUrl(url: String) {

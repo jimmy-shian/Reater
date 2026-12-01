@@ -2,8 +2,10 @@ package com.reater.app.ui.components
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
@@ -48,8 +50,9 @@ fun Modifier.dismissFocusOnTap(focusManager: FocusManager, onDismiss: (() -> Uni
 @Composable
 fun DismissFocusOnScroll(scrollState: ScrollState, focusManager: FocusManager) {
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(scrollState.isScrollInProgress) {
-        if (scrollState.isScrollInProgress) {
+    val isUserDragging by scrollState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(isUserDragging) {
+        if (isUserDragging) {
             val startVal = scrollState.value
             snapshotFlow { scrollState.value }.collect { currentVal ->
                 if (kotlin.math.abs(currentVal - startVal) > 6) {
