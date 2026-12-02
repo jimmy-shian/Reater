@@ -22,7 +22,7 @@ android {
         applicationId = "com.reater.app"
         minSdk = 26
         targetSdk = 36
-        versionName = "1.0.14"
+        versionName = "1.1.0"
         versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
             ?: versionName!!.split(".").let { parts ->
                 (parts.getOrNull(0)?.toIntOrNull() ?: 0) * 10000 +
