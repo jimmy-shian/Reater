@@ -95,8 +95,7 @@ fun SplashAdOverlay(onDismiss: () -> Unit) {
     // 載入 AdMob 原生進階廣告：素材將渲染在貼文卡的內嵌內容塊（= 廣告槽）
     LaunchedEffect(Unit) {
         val activity = context as? Activity ?: return@LaunchedEffect
-        val resourceId = context.resources.getIdentifier("admob_unit_splash", "string", context.packageName)
-        val adUnitId = if (resourceId != 0) context.getString(resourceId) else ""
+        val adUnitId = context.getString(R.string.admob_unit_splash)
         if (!adUnitId.startsWith("ca-app-pub-")) return@LaunchedEffect
 
         MobileAds.initialize(context) {

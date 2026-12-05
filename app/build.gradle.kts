@@ -18,6 +18,23 @@ android {
     namespace = "com.reater.app"
     compileSdk = 36
 
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val sdkDirPath = localProps.getProperty("sdk.dir")
+        ?: System.getenv("ANDROID_HOME")
+        ?: System.getenv("ANDROID_SDK_ROOT")
+    val installedNdk = sdkDirPath?.let { File(it, "ndk") }
+        ?.takeIf { it.isDirectory }
+        ?.listFiles()
+        ?.filter { it.isDirectory && File(it, "source.properties").exists() }
+        ?.maxByOrNull { it.name }
+        ?.name
+    if (!installedNdk.isNullOrBlank()) {
+        ndkVersion = installedNdk
+    }
+
     defaultConfig {
         applicationId = "com.reater.app"
         minSdk = 26
@@ -64,7 +81,10 @@ android {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
-            ndk.debugSymbolLevel = "SYMBOL_TABLE"
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

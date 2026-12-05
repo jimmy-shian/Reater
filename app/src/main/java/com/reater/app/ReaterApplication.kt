@@ -1,6 +1,7 @@
 package com.reater.app
 
 import android.app.Application
+import com.google.android.gms.ads.MobileAds
 import com.reater.app.data.repository.SettingsRepository
 import com.reater.app.domain.OnDeviceClassifier
 import com.reater.app.data.billing.PlayBillingManager
@@ -27,6 +28,9 @@ class ReaterApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { MobileAds.initialize(this@ReaterApplication) {} }
+        }
         NotifyCenter.ensureChannel(this)
         CoroutineScope(Dispatchers.IO).launch {
             classifier.seedInitialCategoriesIfEmpty()
