@@ -12,6 +12,7 @@
     <application
         android:name=".ReaterApplication"
         android:allowBackup="true"
+        android:hasFragileUserData="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -47,6 +48,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="reater.app" android:pathPrefix="/pro-unlock" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="home.yesolve-studio.workers.dev"
+                    android:pathPrefix="/api/reater/pro-unlock" />
             </intent-filter>
         </activity>
 

@@ -144,7 +144,7 @@ def make_pro_links(email: str, key: str) -> tuple[str, str]:
     """
     mail = canonicalize_email(email)
     q = urllib.parse.urlencode({"email": mail, "code": key.strip()})
-    return (f"reater://pro-unlock?{q}", f"https://reater.app/pro-unlock?{q}")
+    return (f"reater://pro-unlock?{q}", f"https://home.yesolve-studio.workers.dev/api/reater/pro-unlock?{q}")
 
 
 def email_template(email: str, key: str) -> str:

@@ -75,10 +75,14 @@ class MainActivity : ComponentActivity() {
         fun parseProUnlock(uri: Uri?): ProUnlockDeepLink? {
             if (uri == null) return null
             val scheme = uri.scheme?.lowercase() ?: return null
-            val isCustom = scheme == "reater" && uri.host?.lowercase() == "pro-unlock"
-            val isHttps = scheme == "https" && uri.host?.lowercase() == "reater.app" &&
-                (uri.path?.startsWith("/pro-unlock") == true)
-            if (!isCustom && !isHttps) return null
+            val host = uri.host?.lowercase()
+            val path = uri.path.orEmpty()
+            val isCustom = scheme == "reater" && host == "pro-unlock"
+            val isLegacyHttps = scheme == "https" && host == "reater.app" &&
+                path.startsWith("/pro-unlock")
+            val isStudioHttps = scheme == "https" && host == "home.yesolve-studio.workers.dev" &&
+                path.startsWith("/api/reater/pro-unlock")
+            if (!isCustom && !isLegacyHttps && !isStudioHttps) return null
             val email = uri.getQueryParameter("email")?.trim().orEmpty()
             val code = (uri.getQueryParameter("code") ?: uri.getQueryParameter("key"))?.trim().orEmpty()
             if (email.isBlank() || code.isBlank()) return null
