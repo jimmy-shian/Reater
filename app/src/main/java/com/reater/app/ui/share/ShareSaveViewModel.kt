@@ -517,7 +517,10 @@ class ShareSaveViewModel @Inject constructor(
                 current.copy(
                     isFetching = anyPending,
                     webResolving = webPending,
-                    isFetchFailed = !anyPending
+                    isFetchFailed = !anyPending,
+                    fetchStage = if (!anyPending) FetchStage.FAILED else current.fetchStage,
+                    fetchStatusMessage = if (!anyPending) "" else current.fetchStatusMessage,
+                    downloadProgress = if (!anyPending) null else current.downloadProgress
                 )
             } else {
                 val useHandsOffBody = current.bodyText.isBlank() ||
@@ -552,14 +555,39 @@ class ShareSaveViewModel @Inject constructor(
                     }
                     else -> current.commentsText
                 }
+                val isFailed = merged.bodyText.isBlank() &&
+                    merged.media.isEmpty() &&
+                    merged.parentMedia.isEmpty() &&
+                    merged.comments.isEmpty() &&
+                    merged.parentBodyText.isBlank()
+                val nextStage = when {
+                    anyPending -> current.fetchStage
+                    isFailed -> FetchStage.FAILED
+                    merged.status.equals("COMPLETE", ignoreCase = true) -> FetchStage.COMPLETED
+                    else -> FetchStage.PARTIAL_SUCCESS
+                }
+                val nextStatusMessage = when {
+                    anyPending -> current.fetchStatusMessage
+                    isFailed -> ""
+                    nextStage == FetchStage.COMPLETED -> appContext.getString(R.string.fetch_progress_media_done)
+                    else -> {
+                        val total = merged.media.size
+                        val downloaded = merged.media.count { it.localPath.isNotBlank() }
+                        val failed = (total - downloaded).coerceAtLeast(0)
+                        if (failed > 0) {
+                            appContext.getString(R.string.fetch_progress_media_partial, downloaded, failed)
+                        } else {
+                            appContext.getString(R.string.fetch_progress_media_done)
+                        }
+                    }
+                }
                 current.copy(
                     isFetching = anyPending,
                     webResolving = webPending,
-                    isFetchFailed = merged.bodyText.isBlank() &&
-                        merged.media.isEmpty() &&
-                        merged.parentMedia.isEmpty() &&
-                        merged.comments.isEmpty() &&
-                        merged.parentBodyText.isBlank(),
+                    isFetchFailed = isFailed,
+                    fetchStage = nextStage,
+                    fetchStatusMessage = nextStatusMessage,
+                    downloadProgress = if (!anyPending) null else current.downloadProgress,
                     // resolvedUrl 是 redirect 最終 URL，常帶 ?xmt= / ?slof= 追蹤參數：
                     // 存檔前先正規化為 canonical，否則會蓋掉乾淨版並污染後續分享文字
                     targetUrl = merged.resolvedUrl.ifBlank { "" }.let { raw ->
@@ -704,6 +732,7 @@ class ShareSaveViewModel @Inject constructor(
             replyCount = comments.size,
             likeCount = maxOf(a.likeCount, b.likeCount),
             status = status,
+            inlineStickers = primary.inlineStickers.ifEmpty { secondary.inlineStickers },
             authorHandle = pickHandle(a.authorHandle, b.authorHandle),
             authorDisplayName = when {
                 primary.authorHandle == pickHandle(a.authorHandle, b.authorHandle) ->

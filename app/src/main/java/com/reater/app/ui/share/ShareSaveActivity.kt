@@ -875,7 +875,7 @@ fun ShareSaveScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        previewMedia.take(6).forEachIndexed { index, m ->
+                        previewMedia.forEachIndexed { index, m ->
                             MediaThumbnailItem(
                                 media = m,
                                 previewMedia = previewMedia,
@@ -1079,6 +1079,7 @@ private fun MediaThumbnailItem(
                 val imageSource = if (media.localPath.isNotBlank()) File(media.localPath) else media.remoteUrl
                 AsyncImage(
                     model = imageSource,
+                    imageLoader = com.reater.app.ui.player.rememberMediaImageLoader(),
                     contentDescription = "Post Media ${index + 1}",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
