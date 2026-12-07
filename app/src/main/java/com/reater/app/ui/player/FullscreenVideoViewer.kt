@@ -132,6 +132,8 @@ fun FullscreenVideoViewer(
     var isPrepared by remember { mutableStateOf(false) }
     var playbackError by remember { mutableStateOf(false) }
     var retryAttempt by remember { mutableIntStateOf(0) }
+    var fallbackToRemote by remember(remoteUrl, localPath) { mutableStateOf(false) }
+    var hasAudioTrack by remember(remoteUrl, localPath) { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var duration by remember { mutableIntStateOf(0) }
     var position by rememberSaveable(remoteUrl, localPath) { mutableIntStateOf(startPosition) }
@@ -187,7 +189,7 @@ fun FullscreenVideoViewer(
 
     fun applySpeed(speed: Float) {
         playbackSpeed = speed
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && hasAudioTrack) {
             mediaPlayerRef?.let { mp ->
                 runCatching {
                     val wasPlaying = isPlaying
@@ -387,16 +389,20 @@ fun FullscreenVideoViewer(
         contentAlignment = Alignment.Center
     ) {
         // 影片本體 B方案動態：縮到安全區，導覽列出現/隱藏時自動變化，橫向左右不再被蓋
-        key(retryAttempt) {
+        key(retryAttempt, localPath, remoteUrl, fallbackToRemote) {
             AndroidView(
                 factory = { ctx ->
                     VideoView(ctx).apply {
-                        val src: Any = if (localPath.isNotBlank() && File(localPath).exists()) {
-                            File(localPath)
-                        } else remoteUrl
+                        val useLocal = !fallbackToRemote && localPath.isNotBlank() && File(localPath).exists()
+                        val src: Any = if (useLocal) File(localPath) else remoteUrl
                         when (src) {
                             is File -> setVideoPath(src.absolutePath)
-                            is String -> if (src.isNotBlank()) setVideoURI(Uri.parse(src)) else {
+                            is String -> if (src.isNotBlank()) {
+                                setVideoURI(
+                                    Uri.parse(src),
+                                    mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                                )
+                            } else {
                                 playbackError = true
                                 isBuffering = false
                             }
@@ -407,11 +413,15 @@ fun FullscreenVideoViewer(
                             isPrepared = true
                             playbackError = false
                             isBuffering = false
-                            // 無視軌 → 純音訊（audio-only mp4 也能正常播放/seek）
+                            hasAudioTrack = runCatching {
+                                mp.trackInfo.any { it.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO }
+                            }.getOrDefault(false)
+                            if (remoteUrl.contains("/tweet_video/", ignoreCase = true)) {
+                                runCatching { mp.isLooping = true }
+                            }
                             val w0 = mp.videoWidth
                             val h0 = mp.videoHeight
                             isAudioOnly = w0 == 0 || h0 == 0
-                            // 依影片實際寬高比自動決定直/橫向（僅進場時判斷一次）
                             if (!orientationDecided) {
                                 val w = mp.videoWidth
                                 val h = mp.videoHeight
@@ -431,7 +441,7 @@ fun FullscreenVideoViewer(
                             runCatching {
                                 if (isMuted) mp.setVolume(0f, 0f) else mp.setVolume(1f, 1f)
                             }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && hasAudioTrack && playbackSpeed != 1.0f) {
                                 runCatching {
                                     mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
                                 }
@@ -461,10 +471,17 @@ fun FullscreenVideoViewer(
                             controlsVisible = true
                         }
                         setOnErrorListener { _, _, _ ->
-                            playbackError = true
-                            isPrepared = false
-                            isPlaying = false
-                            isBuffering = false
+                            if (useLocal && remoteUrl.startsWith("http", ignoreCase = true)) {
+                                fallbackToRemote = true
+                                isPrepared = false
+                                isBuffering = true
+                                playbackError = false
+                            } else {
+                                playbackError = true
+                                isPrepared = false
+                                isPlaying = false
+                                isBuffering = false
+                            }
                             true
                         }
                         vvRef = this

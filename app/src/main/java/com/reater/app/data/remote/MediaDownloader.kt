@@ -1,6 +1,7 @@
 package com.reater.app.data.remote
 
 import android.content.Context
+import com.reater.app.data.media.Mp4ToGifConverter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +126,13 @@ class MediaDownloader @Inject constructor(
                         targetFile.delete()
                         return@withContext ""
                     }
+                    if (isTwitterGifMp4(remoteUrl)) {
+                        val gifFile = File(mediaDir, "${targetFile.nameWithoutExtension}.gif")
+                        if (Mp4ToGifConverter.convert(targetFile, gifFile)) {
+                            runCatching { targetFile.delete() }
+                            return@withContext gifFile.absolutePath
+                        }
+                    }
                     targetFile.absolutePath
                 }
             } catch (ce: CancellationException) {
@@ -138,6 +146,13 @@ class MediaDownloader @Inject constructor(
                 runCatching { partialFile?.delete() }
                 ""
             }
+        }
+    }
+
+    companion object {
+        fun isTwitterGifMp4(url: String): Boolean {
+            return url.contains("/tweet_video/", ignoreCase = true) &&
+                url.contains(".mp4", ignoreCase = true)
         }
     }
 }

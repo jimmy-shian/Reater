@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import com.reater.app.R
+import com.reater.app.data.remote.MediaDownloader
 import com.reater.app.data.repository.ThreadPostRepository
 import com.reater.app.di.NetworkModule
 import com.reater.app.domain.AudioMetaStore
@@ -77,7 +78,21 @@ object MediaExportManager {
 
         if (localFile != null) {
             val ok = withContext(Dispatchers.IO) {
-                copyFileToGallery(context, localFile, isVideo, isAudio)
+                if (MediaDownloader.isTwitterGifMp4(remoteUrl) && localFile.extension.equals("mp4", ignoreCase = true)) {
+                    val tmpGif = File(context.cacheDir, "reater_gif_${System.currentTimeMillis()}.gif")
+                    if (Mp4ToGifConverter.convert(localFile, tmpGif)) {
+                        try {
+                            copyFileToGallery(context, tmpGif, isVideo = false, isAudio = false)
+                        } finally {
+                            runCatching { tmpGif.delete() }
+                        }
+                    } else {
+                        copyFileToGallery(context, localFile, isVideo, isAudio)
+                    }
+                } else {
+                    val exportAsVideo = isVideo && !localFile.extension.equals("gif", ignoreCase = true)
+                    copyFileToGallery(context, localFile, exportAsVideo, isAudio)
+                }
             }
             withContext(Dispatchers.Main) {
                 Toast.makeText(
@@ -103,7 +118,21 @@ object MediaExportManager {
         val ok = withContext(Dispatchers.IO) {
             val downloaded = downloadToTemp(context, remoteUrl, isVideo, isAudio) ?: return@withContext false
             try {
-                copyFileToGallery(context, downloaded, isVideo, isAudio)
+                if (MediaDownloader.isTwitterGifMp4(remoteUrl) && downloaded.extension.equals("mp4", ignoreCase = true)) {
+                    val tmpGif = File(context.cacheDir, "reater_gif_${System.currentTimeMillis()}.gif")
+                    if (Mp4ToGifConverter.convert(downloaded, tmpGif)) {
+                        try {
+                            copyFileToGallery(context, tmpGif, isVideo = false, isAudio = false)
+                        } finally {
+                            runCatching { tmpGif.delete() }
+                        }
+                    } else {
+                        copyFileToGallery(context, downloaded, isVideo, isAudio)
+                    }
+                } else {
+                    val exportAsVideo = isVideo && !downloaded.extension.equals("gif", ignoreCase = true)
+                    copyFileToGallery(context, downloaded, exportAsVideo, isAudio)
+                }
             } finally {
                 runCatching { downloaded.delete() }
             }

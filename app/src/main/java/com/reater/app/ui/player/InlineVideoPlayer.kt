@@ -81,6 +81,7 @@ fun InlineVideoPlayer(
     var isPrepared by remember { mutableStateOf(false) }
     var playbackError by remember { mutableStateOf(false) }
     var retryAttempt by remember { mutableIntStateOf(0) }
+    var fallbackToRemote by remember(remoteUrl, localPath) { mutableStateOf(false) }
     var isFullscreen by rememberSaveable(remoteUrl, localPath) { mutableStateOf(false) }
     var fullscreenWasPlaying by rememberSaveable(remoteUrl, localPath) { mutableStateOf(false) }
     var isMuted by rememberSaveable(remoteUrl, localPath) { mutableStateOf(false) }
@@ -233,16 +234,20 @@ fun InlineVideoPlayer(
             .clickable { toggleInlinePlay() },
         contentAlignment = Alignment.Center
     ) {
-        key(retryAttempt) {
+        key(retryAttempt, localPath, remoteUrl, fallbackToRemote) {
             AndroidView(
                 factory = { ctx ->
                     VideoView(ctx).apply {
-                        val src: Any = if (localPath.isNotBlank() && File(localPath).exists()) {
-                            File(localPath)
-                        } else remoteUrl
+                        val useLocal = !fallbackToRemote && localPath.isNotBlank() && File(localPath).exists()
+                        val src: Any = if (useLocal) File(localPath) else remoteUrl
                         when (src) {
                             is File -> setVideoPath(src.absolutePath)
-                            is String -> if (src.isNotBlank()) setVideoURI(Uri.parse(src)) else {
+                            is String -> if (src.isNotBlank()) {
+                                setVideoURI(
+                                    Uri.parse(src),
+                                    mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                                )
+                            } else {
                                 playbackError = true
                                 isBuffering = false
                             }
@@ -253,9 +258,11 @@ fun InlineVideoPlayer(
                             playbackError = false
                             isBuffering = false
                             duration = mp.duration
+                            if (remoteUrl.contains("/tweet_video/", ignoreCase = true)) {
+                                runCatching { mp.isLooping = true }
+                            }
                             val w = mp.videoWidth
                             val h = mp.videoHeight
-                            // 無視軌 → 純音訊（audio-only mp4 也能正常播放/seek）
                             isAudioOnly = w == 0 || h == 0
                             if (fileDims == null && w > 0 && h > 0) {
                                 videoWidth = w
@@ -280,7 +287,9 @@ fun InlineVideoPlayer(
                                 hasPlayed = true
                                 isPlaying = true
                             } else {
-                                runCatching { seekTo(position.coerceAtLeast(1)) }
+                                if (mp.duration > 100) {
+                                    runCatching { seekTo(position.coerceAtLeast(1)) }
+                                }
                                 isPlaying = false
                             }
                         }
@@ -296,14 +305,20 @@ fun InlineVideoPlayer(
                             isPlaying = false
                             position = 0
                             seekTo(0)
-                            // 播完：回報歸零暫停態，歌詞卡回到靜態顯示
                             PlaybackStateBus.update(remoteUrl, 0L, duration.toLong(), false)
                         }
                         setOnErrorListener { _, _, _ ->
-                            playbackError = true
-                            isPrepared = false
-                            isBuffering = false
-                            isPlaying = false
+                            if (useLocal && remoteUrl.startsWith("http", ignoreCase = true)) {
+                                fallbackToRemote = true
+                                isPrepared = false
+                                isBuffering = true
+                                playbackError = false
+                            } else {
+                                playbackError = true
+                                isPrepared = false
+                                isBuffering = false
+                                isPlaying = false
+                            }
                             true
                         }
                         videoView = this
