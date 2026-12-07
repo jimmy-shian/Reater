@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.reater.app.domain.TextAttachmentStore
 import com.reater.app.domain.AudioMetaStore
+import com.reater.app.domain.InlineStickerStore
 import java.net.URI
 import java.net.URLDecoder
 
@@ -39,7 +40,8 @@ object ThreadsSjsParser {
         val bodyText: String,
         val likeCount: Int,
         val postedAtMs: Long,
-        val media: List<FetchedMedia>
+        val media: List<FetchedMedia>,
+        val inlineStickers: List<InlineStickerStore.InlineSticker> = emptyList()
     )
 
     data class SjsResult(
@@ -64,7 +66,8 @@ object ThreadsSjsParser {
          * 「留言的留言」（主回覆 B、B 回覆 A）會回溯出 [A, B]；
          * 單層回覆時只含 [A]，與 parent 相同；頂層串文為空。
          */
-        val parentChain: List<ParentPost> = emptyList()
+        val parentChain: List<ParentPost> = emptyList(),
+        val inlineStickers: List<InlineStickerStore.InlineSticker> = emptyList()
     )
 
     const val MAX_COMMENTS = 50
@@ -212,7 +215,8 @@ object ThreadsSjsParser {
                     likeCount = p.optInt("like_count", 0),
                     isPinned = isPinnedReply(p),
                     media = pMedia,
-                    authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty()
+                    authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty(),
+                    inlineStickers = postInlineStickers(p)
                 )
             )
             idx++
@@ -246,7 +250,8 @@ object ThreadsSjsParser {
                     text = text,
                     likeCount = p.optInt("like_count", 0),
                     media = pMedia,
-                    authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty()
+                    authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty(),
+                    inlineStickers = postInlineStickers(p)
                 )
             )
             idx++
@@ -272,7 +277,8 @@ object ThreadsSjsParser {
                         text = text,
                         likeCount = p.optInt("like_count", 0),
                         media = postMedia(p),
-                        authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty()
+                        authorProfileUrl = p.optJSONObject("user")?.optString("profile_pic_url").orEmpty(),
+                        inlineStickers = postInlineStickers(p)
                     )
                 )
                 idx++
@@ -301,7 +307,8 @@ object ThreadsSjsParser {
             parent = parent,
             parentChain = parentChain,
             topicTag = TopicTags.resolve(main, body),
-            textAttachment = extractTextAttachment(main)
+            textAttachment = extractTextAttachment(main),
+            inlineStickers = postInlineStickers(main)
         )
     }
 
@@ -424,7 +431,8 @@ object ThreadsSjsParser {
                 postMedia(p)
             } catch (_: Exception) {
                 emptyList()
-            }
+            },
+            inlineStickers = postInlineStickers(p)
         )
     }
 
@@ -775,6 +783,28 @@ object ThreadsSjsParser {
         return base.trim()
     }
 
+    fun postInlineStickers(post: JSONObject): List<InlineStickerStore.InlineSticker> {
+        val fragments = post.optJSONObject("text_post_app_info")
+            ?.optJSONObject("text_fragments")
+            ?.optJSONArray("fragments") ?: return emptyList()
+        val out = ArrayList<InlineStickerStore.InlineSticker>()
+        for (i in 0 until fragments.length()) {
+            val fragment = fragments.optJSONObject(i) ?: continue
+            val fragType = fragment.optString("fragment_type").orEmpty()
+            val stickerObj = fragment.optJSONObject("inline_sticker_fragment")
+            if (!fragType.equals("inline_sticker", ignoreCase = true) && stickerObj == null) continue
+            val directUrl = stickerObj?.optString("sticker_url").orEmpty()
+                .takeIf { it.startsWith("http", ignoreCase = true) }
+            val stickerId = stickerObj?.optString("sticker_id").orEmpty()
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            val resolvedUrl = directUrl ?: stickerId?.let { "https://media1.giphy.com/media/$it/200.gif" }
+            if (!resolvedUrl.isNullOrBlank()) {
+                out.add(InlineStickerStore.InlineSticker(remoteUrl = resolvedUrl))
+            }
+        }
+        return out
+    }
+
     private fun extractLinkObjectUrl(link: JSONObject?): String? {
         if (link == null) return null
         extractHttpUrl(link)?.let { return it }
@@ -814,11 +844,11 @@ object ThreadsSjsParser {
         val carousel = post.optJSONArray("carousel_media")
         if (carousel != null && carousel.length() > 0) {
             val out = mutableListOf<FetchedMedia>()
-            for (i in 0 until minOf(carousel.length(), 10)) {
+            for (i in 0 until minOf(carousel.length(), 20)) {
                 val item = carousel.optJSONObject(i) ?: continue
                 out.addAll(mediaFromItem(item, excludedUrls))
             }
-            if (out.isNotEmpty()) return out.take(6)
+            if (out.isNotEmpty()) return out.take(20)
         }
 
         // 單一媒體（可能回傳多筆：音訊附件 = 聲音 + 封面圖）

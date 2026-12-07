@@ -338,6 +338,23 @@ class ThreadPostRepository @Inject constructor(
         }
         val resolvedRawJsonWithAudio = if (audioMetaMap.isEmpty()) resolvedRawJson else
             com.reater.app.domain.AudioMetaStore.withAudioMeta(resolvedRawJson, audioMetaMap)
+        val combinedStickers = if (fetchedResult != null) {
+            fetchedResult.parentChain.flatMap { it.inlineStickers } + fetchedResult.inlineStickers
+        } else {
+            emptyList()
+        }
+        val commentStickersMap = if (fetchedResult != null) {
+            fetchedResult.comments
+                .filter { it.inlineStickers.isNotEmpty() }
+                .associate { it.externalId to it.inlineStickers }
+        } else {
+            emptyMap()
+        }
+        val resolvedRawJsonFinal = com.reater.app.domain.InlineStickerStore.withInlineStickers(
+            rawJson = resolvedRawJsonWithAudio,
+            postStickers = combinedStickers,
+            commentStickers = commentStickersMap
+        )
           // Upsert ItemEntity
           val existing = if (saveAsNew) null else (
               itemDao.getItemByCanonicalUrl(canonicalUrl) ?: itemDao.getItemByShortcode(shortcode)
@@ -363,7 +380,7 @@ class ThreadPostRepository @Inject constructor(
                 likeCount = fetchedResult?.likeCount ?: existing.likeCount,
                 replyCount = fetchedResult?.replyCount ?: existing.replyCount,
                 repostCount = fetchedResult?.repostCount ?: existing.repostCount,
-                rawJsonMin = resolvedRawJsonWithAudio.ifBlank { existing.rawJsonMin },
+                rawJsonMin = resolvedRawJsonFinal.ifBlank { existing.rawJsonMin },
                 sourceVersion = existing.sourceVersion + 1,
                 lastFetchStatus = fetchedResult?.status ?: existing.lastFetchStatus,
                 lastFetchAt = System.currentTimeMillis(),
@@ -388,7 +405,7 @@ class ThreadPostRepository @Inject constructor(
                 replyCount = fetchedResult?.replyCount ?: 0,
                 repostCount = fetchedResult?.repostCount ?: 0,
                 lastFetchStatus = fetchedResult?.status ?: "COMPLETE",
-                rawJsonMin = resolvedRawJsonWithAudio,
+                rawJsonMin = resolvedRawJsonFinal,
                 platform = platform
             )
             itemDao.insertItem(newItem)

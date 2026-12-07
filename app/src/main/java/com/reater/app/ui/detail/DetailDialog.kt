@@ -534,6 +534,24 @@ fun DetailDialog(
                 }
                 val mainBlock = threadChain.last()
                 val ancestorBlocks = threadChain.dropLast(1)
+                val postInlineStickers = remember(item.item.rawJsonMin) {
+                    com.reater.app.domain.InlineStickerStore.readPostStickers(item.item.rawJsonMin)
+                }
+                val commentInlineStickersMap = remember(item.item.rawJsonMin) {
+                    com.reater.app.domain.InlineStickerStore.readCommentStickers(item.item.rawJsonMin)
+                }
+                val blockStickerSlices = remember(ancestorBlocks, postInlineStickers) {
+                    var offset = 0
+                    val slices = ArrayList<List<com.reater.app.domain.InlineStickerStore.InlineSticker>>(ancestorBlocks.size + 1)
+                    for (anc in ancestorBlocks) {
+                        val cnt = anc.body.count { it == com.reater.app.domain.InlineStickerStore.PLACEHOLDER_CHAR }
+                        val end = (offset + cnt).coerceAtMost(postInlineStickers.size)
+                        slices.add(if (offset < end) postInlineStickers.subList(offset, end) else emptyList())
+                        offset = end
+                    }
+                    slices.add(if (offset < postInlineStickers.size) postInlineStickers.subList(offset, postInlineStickers.size) else emptyList())
+                    slices
+                }
                 val textAttachment = remember(item.item.rawJsonMin) {
                     TextAttachmentStore.read(item.item.rawJsonMin)
                 }
@@ -651,6 +669,7 @@ fun DetailDialog(
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                inlineStickers = blockStickerSlices.getOrNull(ai).orEmpty(),
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -790,6 +809,7 @@ fun DetailDialog(
                                 softWrap = true,
                                 color = if (rawBody.isBlank()) MaterialTheme.colorScheme.outline
                                 else MaterialTheme.colorScheme.onSurface,
+                                inlineStickers = blockStickerSlices.lastOrNull().orEmpty(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -1036,6 +1056,7 @@ fun DetailDialog(
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        inlineStickers = commentInlineStickersMap[c.externalId].orEmpty(),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }

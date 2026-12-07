@@ -7,6 +7,7 @@ import com.reater.app.data.remote.threads.ThreadsOEmbedClient
 import com.reater.app.data.remote.threads.ThreadsPageFetcher
 import com.reater.app.data.remote.threads.ThreadsSjsParser
 import com.reater.app.data.remote.threads.TopicTags
+import com.reater.app.domain.InlineStickerStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +30,8 @@ data class FetchedComment(
     /** 留言自帶的圖/影（新 shape direct_replies 每則留言可有 image/video/carousel） */
     val media: List<FetchedMedia> = emptyList(),
     val authorProfileUrl: String = "",
-    val authorProfileLocalPath: String = ""
+    val authorProfileLocalPath: String = "",
+    val inlineStickers: List<InlineStickerStore.InlineSticker> = emptyList()
 )
 
 @Serializable
@@ -95,7 +97,8 @@ data class FetchedPostResult(
      * 完整祖先鏈（root → … → 直接父層；「留言的留言」為多層）。
      * parent* 單欄位永遠指向鏈首（母文），維持舊語義；多層存檔/預覽請用此鏈組裝。
      */
-    val parentChain: List<ThreadsSjsParser.ParentPost> = emptyList()
+    val parentChain: List<ThreadsSjsParser.ParentPost> = emptyList(),
+    val inlineStickers: List<InlineStickerStore.InlineSticker> = emptyList()
 )
 
 /**
@@ -196,7 +199,8 @@ class ThreadsGraphQLClient @Inject constructor(
                 parentChain = emptyList(),
                 topicTag = parsed.topicTag,
                 textAttachment = parsed.textAttachment,
-                hasStructuredPost = parsed.fromSjs
+                hasStructuredPost = parsed.fromSjs,
+                inlineStickers = parsed.inlineStickers
             )
 
             // 階段 2：已取得貼文內文
@@ -271,6 +275,7 @@ class ThreadsGraphQLClient @Inject constructor(
             )
             val downloadedParentMedia = MediaDedup.distinctFetched(downloadedChain.flatMap { it.media })
             val commentsWithMedia = downloadCommentMedia(commentsList, extractedShortcode)
+            val downloadedStickers = downloadInlineStickers(parsed.inlineStickers, extractedShortcode, 7000)
 
             val finalStatus = if (bodyText.isNotBlank() || currentResult.media.isNotEmpty() || commentsWithMedia.isNotEmpty() || parsed.textAttachment.isNotBlank()) {
                 if (failedMediaCount == 0) "COMPLETE" else "PARTIAL"
@@ -286,7 +291,8 @@ class ThreadsGraphQLClient @Inject constructor(
                 status = finalStatus,
                 comments = commentsWithMedia,
                 parentMedia = downloadedParentMedia,
-                parentChain = downloadedChain
+                parentChain = downloadedChain,
+                inlineStickers = downloadedStickers
             )
 
             onProgress?.invoke(
@@ -339,16 +345,36 @@ class ThreadsGraphQLClient @Inject constructor(
         fallbackShortcode: String
     ): List<ThreadsSjsParser.ParentPost> {
         return chain.mapIndexed { ci, pp ->
-            if (pp.media.isEmpty()) return@mapIndexed pp
-            val updated = pp.media.mapIndexed { j, m ->
+            val updatedMedia = if (pp.media.isEmpty()) pp.media else pp.media.mapIndexed { j, m ->
                 val local = mediaDownloader.downloadMedia(
                     m.remoteUrl,
                     pp.shortcode.ifBlank { fallbackShortcode },
-                    900 + ci * 8 + j
+                    900 + ci * 32 + j
                 )
                 m.copy(localPath = local)
             }
-            pp.copy(media = updated)
+            val updatedStickers = downloadInlineStickers(
+                pp.inlineStickers,
+                pp.shortcode.ifBlank { fallbackShortcode },
+                7200 + ci * 16
+            )
+            pp.copy(media = updatedMedia, inlineStickers = updatedStickers)
+        }
+    }
+
+    private suspend fun downloadInlineStickers(
+        stickers: List<InlineStickerStore.InlineSticker>,
+        shortcode: String,
+        startIndex: Int
+    ): List<InlineStickerStore.InlineSticker> {
+        if (stickers.isEmpty()) return emptyList()
+        return stickers.take(16).mapIndexed { i, sticker ->
+            if (sticker.localPath.isNotBlank() || !sticker.remoteUrl.startsWith("http", ignoreCase = true)) {
+                sticker
+            } else {
+                val local = mediaDownloader.downloadMedia(sticker.remoteUrl, shortcode, startIndex + i)
+                sticker.copy(localPath = local)
+            }
         }
     }
 
@@ -378,15 +404,18 @@ class ThreadsGraphQLClient @Inject constructor(
                     )
                 )
             } else original
-            if (c.media.isEmpty() || remaining <= 0) return@mapIndexed c
-            val take = c.media.take(remaining)
+            val cWithStickers = if (c.inlineStickers.isNotEmpty()) {
+                c.copy(inlineStickers = downloadInlineStickers(c.inlineStickers, shortcode, 7500 + index * 8))
+            } else c
+            if (cWithStickers.media.isEmpty() || remaining <= 0) return@mapIndexed cWithStickers
+            val take = cWithStickers.media.take(remaining)
             val updated = take.mapIndexed { j, m ->
                 val local = mediaDownloader.downloadMedia(m.remoteUrl, shortcode, startIndex + ci * 8 + j)
                 m.copy(localPath = local)
             }
             remaining -= updated.size
             ci++
-            c.copy(media = updated)
+            cWithStickers.copy(media = updated)
         }
     }
 
@@ -424,7 +453,7 @@ class ThreadsGraphQLClient @Inject constructor(
                     author = d.author,
                     text = d.text,
                     likeCount = d.likeCount,
-                    media = d.media.take(6),
+                    media = d.media.take(20),
                     authorProfileUrl = d.authorProfileUrl
                 )
             }
@@ -449,6 +478,7 @@ class ThreadsGraphQLClient @Inject constructor(
                 shortcode
             )
             val commentsWithMedia = downloadCommentMedia(mergedComments, shortcode)
+            val downloadedStickersWeb = downloadInlineStickers(sjs.inlineStickers, shortcode, 7000)
             val handle = sjs.authorHandle.ifBlank { ids.handle.ifBlank { "threads_user" } }
 
             return@withContext Result.success(
@@ -477,7 +507,8 @@ class ThreadsGraphQLClient @Inject constructor(
                     parentChain = downloadedParentMediaWeb,
                     topicTag = sjs.topicTag,
                     textAttachment = sjs.textAttachment,
-                    hasStructuredPost = true
+                    hasStructuredPost = true,
+                    inlineStickers = downloadedStickersWeb
                 )
             )
             }

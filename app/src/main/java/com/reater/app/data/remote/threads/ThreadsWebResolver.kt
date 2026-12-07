@@ -467,7 +467,7 @@ object ThreadsWebResolver {
                         DomComment(
                             author = a,
                             text = tx,
-                            media = media.take(6),
+                            media = media.take(20),
                             likeCount = if (likeFromJs > 0) likeFromJs else cleaned.likeCount,
                             authorProfileUrl = o.optString("authorProfileUrl")
                         )

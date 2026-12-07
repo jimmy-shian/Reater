@@ -3,6 +3,7 @@ package com.reater.app.data.remote.threads
 import android.text.Html
 import com.reater.app.data.remote.FetchedComment
 import com.reater.app.data.remote.FetchedMedia
+import com.reater.app.domain.InlineStickerStore
 import java.util.regex.Pattern
 
 /**
@@ -38,7 +39,8 @@ object ThreadsHtmlParser {
         /** 完整祖先鏈（root → … → 直接父層；「留言的留言」為多層） */
         val parentChain: List<ThreadsSjsParser.ParentPost> = emptyList(),
         /** Threads 獨立文字附件的完整原文。 */
-        val textAttachment: String = ""
+        val textAttachment: String = "",
+        val inlineStickers: List<InlineStickerStore.InlineSticker> = emptyList()
     )
 
     fun parse(html: String, shortcode: String): ParsedPage {
@@ -83,7 +85,8 @@ object ThreadsHtmlParser {
                 parent = sjs.parent,
                 parentChain = sjs.parentChain,
                 topicTag = sjs.topicTag,
-                textAttachment = sjs.textAttachment
+                textAttachment = sjs.textAttachment,
+                inlineStickers = sjs.inlineStickers
             )
         }
         // SJS 有命中但主貼文無內文無媒體（如純轉發）：仍沿用其留言/作者
@@ -314,7 +317,7 @@ object ThreadsHtmlParser {
             }
         Regex(""""(?:video_url|playable_url)"\s*:\s*"((?:\\.|[^"\\])*)"""")
             .findAll(scope).forEach { m -> addTo(videos, m.groupValues[1], "VIDEO") }
-        if (videos.isNotEmpty()) return videos.values.take(6)
+        if (videos.isNotEmpty()) return videos.values.take(20)
 
         // 圖片：每個 image_versions2 只取首個（最大解析度），
         // 同一張圖多解析度不再存成多份；輪播多圖則每塊各取一張（每塊 = 一張輪播圖）
@@ -324,7 +327,7 @@ object ThreadsHtmlParser {
                     .find(block.groupValues[1])
                     ?.let { m -> addTo(images, m.groupValues[1], "IMAGE") }
             }
-        if (images.isNotEmpty()) return images.values.take(6)
+        if (images.isNotEmpty()) return images.values.take(20)
 
         // 後備：CDN 直連（同內容多變體只留首個）
         Regex(""""url"\s*:\s*"(https://[^"]*?(?:cdninstagram|fbcdn|scontent)[^"]*)"""")
@@ -333,9 +336,9 @@ object ThreadsHtmlParser {
                 if (url.contains(".mp4", ignoreCase = true)) addTo(videos, url, "VIDEO")
                 else addTo(images, url, "IMAGE")
             }
-        if (videos.isNotEmpty()) return videos.values.take(6)
+        if (videos.isNotEmpty()) return videos.values.take(20)
 
-        return images.values.take(6)
+        return images.values.take(20)
     }
 
     private fun isJunkMediaUrl(url: String): Boolean {
@@ -390,7 +393,7 @@ object ThreadsHtmlParser {
     ): List<FetchedMedia> {
         // 內嵌 JSON 優先（多圖/影片最準），og 當補充；
         // 同一內容不同清晰度 URL 只留首個，避免雙份媒體
-        return com.reater.app.data.remote.MediaDedup.distinctFetched(embeddedMedia + ogMedia).take(6)
+        return com.reater.app.data.remote.MediaDedup.distinctFetched(embeddedMedia + ogMedia).take(20)
     }
 
     /**
@@ -431,7 +434,7 @@ object ThreadsHtmlParser {
                     putMedia(url, kind)
                 }
         }
-        return out.values.take(6)
+        return out.values.take(20)
     }
 
     private fun parseCaptionCommentsFallback(html: String, body: String): List<FetchedComment> {

@@ -320,6 +320,9 @@ fun PostCard(
 
             // Body Text — 點內文即展開詳情（像 Threads）；URL 仍可點擊外部跳轉
             val emptyBodyText = stringResource(R.string.post_card_empty_body)
+            val postInlineStickers = remember(itemDetail.item.rawJsonMin) {
+                com.reater.app.domain.InlineStickerStore.readPostStickers(itemDetail.item.rawJsonMin)
+            }
             LinkifiedText(
                 text = remember(itemDetail.displayBody) {
                     itemDetail.displayBody.trim()
@@ -332,6 +335,7 @@ fun PostCard(
                 softWrap = true,
                 lineHeight = 20.sp,
                 color = MaterialTheme.colorScheme.onSurface,
+                inlineStickers = postInlineStickers,
                 modifier = Modifier.fillMaxWidth(),
                 onNeutralClick = onClick
             )
@@ -364,6 +368,7 @@ fun PostCard(
                     ) {
                         AsyncImage(
                             model = imageSource,
+                            imageLoader = com.reater.app.ui.player.rememberMediaImageLoader(),
                             contentDescription = "Post Media",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
