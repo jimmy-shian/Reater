@@ -125,6 +125,114 @@ class XClientJsonTest {
     }
 
     @Test
+    fun parsesFxtwitterAnimatedGifTweet() {
+        val tweet = JSONObject(
+            """
+            {"url":"https://x.com/Ronnyuuun/status/2128892075274117482",
+             "id":"2128892075274117482",
+             "text":"年度最佳GIF\n怎么下载下来呢\n",
+             "author":{"screen_name":"Ronnyuuun","name":"yun",
+               "avatar_url":"https://pbs.twimg.com/profile_images/2108081610516209664/JQ5Aq-6__200x200.jpg",
+               "verification":{"verified":true,"type":"individual"}},
+             "replies":74,"retweets":111,"likes":3404,
+             "created_timestamp":1796402398,
+             "media":{"all":[
+                {"id":"2128660184428122112",
+                 "url":"https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4",
+                 "thumbnail_url":"https://pbs.twimg.com/tweet_video_thumb/HYqFKNxbEAAnvRj.jpg",
+                 "width":480,"height":510,"type":"gif",
+                 "formats":[{"url":"https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4","bitrate":0,"container":"mp4"}]}
+             ]}}
+            """.trimIndent()
+        )
+        val parsed = XJsonParser.fromFxtwitter(tweet, "0")!!
+        assertEquals("Ronnyuuun", parsed.handle)
+        assertEquals(1, parsed.media.size)
+        assertEquals("IMAGE", parsed.media[0].kind)
+        assertEquals("https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4", parsed.media[0].remoteUrl)
+    }
+
+    @Test
+    fun parsesFxtwitterV2ConversationWithRepliesAndReplyGif() {
+        val root = JSONObject(
+            """
+            {"code":200,
+             "status":{"id":"2128892075274117482",
+               "url":"https://x.com/Ronnyuuun/status/2128892075274117482",
+               "text":"年度最佳GIF\n怎么下载下来呢\n",
+               "author":{"screen_name":"Ronnyuuun","name":"yun","avatar_url":"https://pbs.twimg.com/a.jpg"},
+               "likes":4987,"replies":108,"reposts":154,"created_timestamp":1796402398,
+               "media":{"all":[{"type":"gif","url":"https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4","width":480,"height":510}]}},
+             "replies":[
+               {"id":"2129097106199859529","text":"@Ronnyuuun 怎么做表情包",
+                "author":{"screen_name":"jayzheng9938","name":"007","avatar_url":"https://pbs.twimg.com/b.jpg"},
+                "likes":1},
+               {"id":"2129103454824284346","text":"@jayzheng9938 评论区有人发了",
+                "author":{"screen_name":"Ronnyuuun","name":"yun","avatar_url":"https://pbs.twimg.com/a.jpg"},
+                "likes":5,
+                "media":{"all":[{"type":"gif","url":"https://video.twimg.com/tweet_video/HYwYLGPa8AEEqj9.mp4","width":480,"height":510}]}}
+             ]}
+            """.trimIndent()
+        )
+        val parsed = XJsonParser.fromFxtwitterV2(root, "2128892075274117482")!!
+        assertEquals(154, parsed.repostCount)
+        assertEquals(1, parsed.media.size)
+        assertEquals("IMAGE", parsed.media[0].kind)
+        assertEquals(2, parsed.comments.size)
+        assertEquals("jayzheng9938", parsed.comments[0].author)
+        assertEquals("@Ronnyuuun 怎么做表情包", parsed.comments[0].text)
+        assertEquals(1, parsed.comments[1].media.size)
+        assertEquals("IMAGE", parsed.comments[1].media[0].kind)
+        assertEquals("https://video.twimg.com/tweet_video/HYwYLGPa8AEEqj9.mp4", parsed.comments[1].media[0].remoteUrl)
+    }
+
+    @Test
+    fun parsesSyndicationAnimatedGifTweet() {
+        val root = JSONObject(
+            """
+            {"__typename":"Tweet","id_str":"2128892075274117482",
+             "text":"年度最佳GIF\n怎么下载下来呢\nhttps://t.co/fUazUghaDU",
+             "created_at":"2026-12-04T16:39:58.000Z",
+             "favorite_count":3404,"conversation_count":74,
+             "user":{"screen_name":"Ronnyuuun","name":"yun","verified":false,
+               "profile_image_url_https":"https://pbs.twimg.com/profile_images/1/a.jpg"},
+             "mediaDetails":[
+                {"type":"animated_gif",
+                 "media_url_https":"https://pbs.twimg.com/tweet_video_thumb/HYqFKNxbEAAnvRj.jpg",
+                 "original_info":{"width":480,"height":510},
+                 "video_info":{"variants":[
+                   {"bitrate":0,"content_type":"video/mp4","url":"https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4"}
+                 ]}}
+             ]}
+            """.trimIndent()
+        )
+        val parsed = XJsonParser.fromSyndication(root, "0")!!
+        assertEquals("Ronnyuuun", parsed.handle)
+        assertEquals("年度最佳GIF\n怎么下载下来呢", parsed.bodyText)
+        assertEquals(1, parsed.media.size)
+        assertEquals("IMAGE", parsed.media[0].kind)
+        assertEquals("https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4", parsed.media[0].remoteUrl)
+    }
+
+    @Test
+    fun parsesSyndicationGifFromVideoSrcFallback() {
+        val root = JSONObject(
+            """
+            {"__typename":"Tweet","id_str":"2128892075274117482",
+             "text":"年度最佳GIF https://t.co/fUazUghaDU",
+             "user":{"screen_name":"Ronnyuuun","name":"yun"},
+             "video":{"contentType":"gif",
+               "poster":"https://pbs.twimg.com/tweet_video_thumb/HYqFKNxbEAAnvRj.jpg",
+               "variants":[{"type":"video/mp4","src":"https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4"}]}}
+            """.trimIndent()
+        )
+        val parsed = XJsonParser.fromSyndication(root, "0")!!
+        assertEquals(1, parsed.media.size)
+        assertEquals("IMAGE", parsed.media[0].kind)
+        assertEquals("https://video.twimg.com/tweet_video/HYqFKNxbEAAnvRj.mp4", parsed.media[0].remoteUrl)
+    }
+
+    @Test
     fun emptyTweetReturnsNull() {
         assertNull(XJsonParser.fromFxtwitter(JSONObject("{\"id\":\"1\",\"text\":\"\"}"), "1"))
         assertNull(XJsonParser.fromSyndication(JSONObject("{\"id_str\":\"1\",\"text\":\"\"}"), "1"))

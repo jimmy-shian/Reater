@@ -2,6 +2,7 @@ package com.reater.app.data.remote.x
 
 import android.content.Context
 import com.reater.app.R
+import com.reater.app.data.remote.FetchedComment
 import com.reater.app.data.remote.FetchedMedia
 import com.reater.app.data.remote.FetchedPostResult
 import com.reater.app.data.remote.MediaDedup
@@ -54,6 +55,7 @@ class XClient @Inject constructor(
 
     private val desktopUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    private val apiUa = "Reater/1.1"
 
     suspend fun fetchPost(url: String, fallbackStatusId: String, onProgress: ((FetchProgressInfo, FetchedPostResult) -> Unit)? = null): Result<FetchedPostResult> {
         return withContext(Dispatchers.IO) {
@@ -66,9 +68,10 @@ class XClient @Inject constructor(
                 }
                 val handleHint = parse?.handle.orEmpty()
 
-                // Pass 1：fxtwitter（主）
-                var parsed = fetchFxtwitter(handleHint, statusId)
-                // Pass 2：syndication（備援；token 任意字串即可）
+                var parsed = fetchFxtwitterConversation(statusId)
+                if (parsed == null) {
+                    parsed = fetchFxtwitter(handleHint, statusId)
+                }
                 if (parsed == null) {
                     parsed = fetchSyndication(statusId)
                 }
@@ -89,26 +92,21 @@ class XClient @Inject constructor(
                     likeCount = parsed.likeCount,
                     replyCount = parsed.replyCount,
                     repostCount = parsed.repostCount,
-                    comments = emptyList(),
+                    comments = parsed.comments,
                     media = emptyList(),
                     rawJsonMin = """{"code":"$statusId"}""",
                     resolvedUrl = parsed.url.ifBlank { "https://x.com/$finalHandle/status/$statusId" },
                     status = "PARTIAL",
                     topicTag = TopicTags.firstHashtag(body)
                 )
-                // 階段 2：已取得貼文內文
                 onProgress?.invoke(FetchProgressInfo(stage = FetchStage.BODY_PARSED, message = context.getString(R.string.fetch_progress_body_parsed)), currentResult)
 
-                // 階段 4：分批非同步下載媒體
                 val distinctMedia = MediaDedup.distinctFetched(parsed.media)
                 val totalMedia = distinctMedia.size
                 var failedMediaCount = 0
                 var succeededMediaCount = 0
 
                 if (totalMedia > 0) {
-                    // 先把完整媒體清單（localPath 尚空）放進結果：預覽可先用遠端圖顯示，
-                    // 中途按「背景下載」或抓取被取消時，未下載的媒體不會消失，
-                    // 存檔後 MediaDownloadWorker 才有東西可以接續下載。
                     currentResult = currentResult.copy(media = distinctMedia)
                     onProgress?.invoke(
                         FetchProgressInfo(stage = FetchStage.DOWNLOADING_MEDIA, message = context.getString(R.string.fetch_progress_downloading_media, 0, totalMedia), mediaIndex = 0, mediaTotal = totalMedia),
@@ -135,14 +133,17 @@ class XClient @Inject constructor(
                                 )
                             }
                         }
-                        // 下載失敗／尚未下載也保留同一筆（localPath 為空），交由背景 Worker 續傳
+                        val resolvedKind = when {
+                            localPath.endsWith(".gif", ignoreCase = true) -> "IMAGE"
+                            localPath.endsWith(".mp4", ignoreCase = true) -> "VIDEO"
+                            else -> m.kind
+                        }
                         currentResult = currentResult.copy(
                             media = currentResult.media.mapIndexed { i, existing ->
-                                if (i == index) existing.copy(localPath = localPath) else existing
+                                if (i == index) existing.copy(kind = resolvedKind, localPath = localPath) else existing
                             }
                         )
                         if (localPath.isNotBlank()) succeededMediaCount++ else failedMediaCount++
-                        // 每下載好一個媒體，立即更新並通知 UI 讓縮圖即時顯示！
                         onProgress?.invoke(
                             FetchProgressInfo(
                                 stage = FetchStage.DOWNLOADING_MEDIA,
@@ -153,6 +154,11 @@ class XClient @Inject constructor(
                             currentResult
                         )
                     }
+                }
+
+                if (parsed.comments.isNotEmpty()) {
+                    val commentsWithAssets = downloadCommentAssets(parsed.comments, statusId)
+                    currentResult = currentResult.copy(comments = commentsWithAssets)
                 }
 
                 // 階段 5：完成或部分成功
@@ -177,9 +183,52 @@ class XClient @Inject constructor(
         }
     }
 
+    private suspend fun downloadCommentAssets(
+        comments: List<FetchedComment>,
+        statusId: String,
+        mediaBudget: Int = 12,
+        avatarBudget: Int = 30
+    ): List<FetchedComment> {
+        var remainingMedia = mediaBudget
+        var remainingAvatars = avatarBudget
+        var commentMediaIdx = 0
+        return comments.mapIndexed { idx, original ->
+            val withAvatar = if (original.authorProfileUrl.startsWith("http") && remainingAvatars > 0) {
+                remainingAvatars--
+                val localAvatar = mediaDownloader.downloadMedia(original.authorProfileUrl, statusId, 8000 + idx)
+                original.copy(authorProfileLocalPath = localAvatar)
+            } else original
+            if (withAvatar.media.isEmpty() || remainingMedia <= 0) return@mapIndexed withAvatar
+            val toDownload = withAvatar.media.take(remainingMedia)
+            val downloaded = toDownload.mapIndexed { j, m ->
+                val local = mediaDownloader.downloadMedia(m.remoteUrl, statusId, 500 + commentMediaIdx * 8 + j)
+                val resolvedKind = when {
+                    local.endsWith(".gif", ignoreCase = true) -> "IMAGE"
+                    local.endsWith(".mp4", ignoreCase = true) -> "VIDEO"
+                    else -> m.kind
+                }
+                m.copy(kind = resolvedKind, localPath = local)
+            }
+            remainingMedia -= downloaded.size
+            commentMediaIdx++
+            withAvatar.copy(media = downloaded)
+        }
+    }
+
+    private fun fetchFxtwitterConversation(statusId: String): ParsedXPost? {
+        val body = httpGet("https://api.fxtwitter.com/2/conversation/$statusId", apiUa) ?: return null
+        return try {
+            val root = JSONObject(body)
+            if (root.optInt("code", 0) !in 200..299) return null
+            XJsonParser.fromFxtwitterV2(root, statusId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun fetchFxtwitter(handle: String, statusId: String): ParsedXPost? {
         val apiPath = if (handle.isNotBlank()) "/$handle/status/$statusId" else "/status/$statusId"
-        val body = httpGet("https://api.fxtwitter.com$apiPath") ?: return null
+        val body = httpGet("https://api.fxtwitter.com$apiPath", apiUa) ?: return null
         return try {
             val root = JSONObject(body)
             if (root.optInt("code", 0) !in 200..299) return null
@@ -191,7 +240,7 @@ class XClient @Inject constructor(
     }
 
     private fun fetchSyndication(statusId: String): ParsedXPost? {
-        val body = httpGet("https://cdn.syndication.twimg.com/tweet-result?id=$statusId&token=a") ?: return null
+        val body = httpGet("https://cdn.syndication.twimg.com/tweet-result?id=$statusId&token=a", desktopUa) ?: return null
         return try {
             XJsonParser.fromSyndication(JSONObject(body), statusId)
         } catch (_: Exception) {
@@ -199,11 +248,11 @@ class XClient @Inject constructor(
         }
     }
 
-    private fun httpGet(url: String): String? {
+    private fun httpGet(url: String, userAgent: String = desktopUa): String? {
         return try {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", desktopUa)
+                .header("User-Agent", userAgent)
                 .header("Accept", "application/json,*/*;q=0.8")
                 .header("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
                 .build()
@@ -216,7 +265,6 @@ class XClient @Inject constructor(
     }
 }
 
-/** 解析後的 X 貼文（未下載媒體；localPath 由 XClient 統一下載） */
 internal data class ParsedXPost(
     val url: String,
     val handle: String,
@@ -228,34 +276,50 @@ internal data class ParsedXPost(
     val likeCount: Int,
     val replyCount: Int,
     val repostCount: Int,
-    val media: List<FetchedMedia>
+    val media: List<FetchedMedia>,
+    val comments: List<FetchedComment> = emptyList()
 )
 
-/** X 兩種端點的 JSON → ParsedXPost 純解析（無網路，可單元測試） */
 internal object XJsonParser {
 
-    /** fxtwitter：tweet 物件（root 內層） */
-    fun fromFxtwitter(tweet: JSONObject, fallbackStatusId: String): ParsedXPost? {
-        val id = tweet.optString("id").orEmpty()
-            .takeIf { it.isNotBlank() && it != "null" } ?: fallbackStatusId
-        val body = tweet.stringOrEmpty("text")
-        val author = tweet.optJSONObject("author")
-        val media = mutableListOf<FetchedMedia>()
-        val all = tweet.optJSONObject("media")?.optJSONArray("all")
-        if (all != null) {
-            for (i in 0 until all.length()) {
-                val m = all.optJSONObject(i) ?: continue
-                addMediaByType(
-                    out = media,
-                    type = m.stringOrEmpty("type"),
-                    url = m.stringOrEmpty("url"),
-                    thumbnailUrl = m.stringOrEmpty("thumbnail_url"),
-                    width = m.optInt("width", 0),
-                    height = m.optInt("height", 0),
-                    variants = m.optJSONArray("formats")
+    fun fromFxtwitterV2(root: JSONObject, fallbackStatusId: String): ParsedXPost? {
+        val status = root.optJSONObject("status") ?: return null
+        val base = fromFxtwitter(status, fallbackStatusId) ?: return null
+        val repliesArr = root.optJSONArray("replies")
+        val comments = mutableListOf<FetchedComment>()
+        if (repliesArr != null) {
+            val limit = minOf(repliesArr.length(), 50)
+            for (i in 0 until limit) {
+                val r = repliesArr.optJSONObject(i) ?: continue
+                val replyId = r.stringOrEmpty("id").ifBlank { "x_reply_$i" }
+                if (replyId == fallbackStatusId) continue
+                val authorObj = r.optJSONObject("author")
+                val author = authorObj?.stringOrEmpty("screen_name").orEmpty()
+                    .ifBlank { authorObj?.stringOrEmpty("name").orEmpty() }
+                val text = r.stringOrEmpty("text").trim()
+                val replyMedia = extractFxtwitterMedia(r)
+                if (author.isBlank() || (text.isBlank() && replyMedia.isEmpty())) continue
+                comments.add(
+                    FetchedComment(
+                        externalId = replyId,
+                        author = author,
+                        text = text,
+                        likeCount = r.optInt("likes", 0),
+                        media = MediaDedup.distinctFetched(replyMedia),
+                        authorProfileUrl = authorObj?.stringOrEmpty("avatar_url").orEmpty()
+                    )
                 )
             }
         }
+        return base.copy(comments = comments)
+    }
+
+    fun fromFxtwitter(tweet: JSONObject, fallbackStatusId: String): ParsedXPost? {
+        val id = tweet.optString("id").orEmpty()
+            .takeIf { it.isNotBlank() && it != "null" } ?: fallbackStatusId
+        val body = tweet.stringOrEmpty("text").trim()
+        val author = tweet.optJSONObject("author")
+        val media = extractFxtwitterMedia(tweet)
         val createdSec = tweet.optLong("created_timestamp", 0L)
         if (body.isBlank() && media.isEmpty()) return null
         return ParsedXPost(
@@ -268,9 +332,62 @@ internal object XJsonParser {
             bodyText = body,
             likeCount = tweet.optInt("likes", 0),
             replyCount = tweet.optInt("replies", 0),
-            repostCount = tweet.optInt("retweets", 0),
+            repostCount = tweet.optInt("reposts", tweet.optInt("retweets", 0)),
             media = media
         )
+    }
+
+    private fun extractFxtwitterMedia(tweet: JSONObject): List<FetchedMedia> {
+        val media = mutableListOf<FetchedMedia>()
+        val mediaObj = tweet.optJSONObject("media")
+        val all = mediaObj?.optJSONArray("all")
+        if (all != null) {
+            for (i in 0 until all.length()) {
+                val m = all.optJSONObject(i) ?: continue
+                addMediaByType(
+                    out = media,
+                    type = m.stringOrEmpty("type"),
+                    url = m.stringOrEmpty("url"),
+                    thumbnailUrl = m.stringOrEmpty("thumbnail_url"),
+                    width = m.optInt("width", 0),
+                    height = m.optInt("height", 0),
+                    variants = m.optJSONArray("formats") ?: m.optJSONArray("variants")
+                )
+            }
+        }
+        if (media.isEmpty() && mediaObj != null) {
+            val videos = mediaObj.optJSONArray("videos")
+            if (videos != null) {
+                for (i in 0 until videos.length()) {
+                    val m = videos.optJSONObject(i) ?: continue
+                    addMediaByType(
+                        out = media,
+                        type = m.stringOrEmpty("type").ifBlank { "video" },
+                        url = m.stringOrEmpty("url"),
+                        thumbnailUrl = m.stringOrEmpty("thumbnail_url"),
+                        width = m.optInt("width", 0),
+                        height = m.optInt("height", 0),
+                        variants = m.optJSONArray("formats") ?: m.optJSONArray("variants")
+                    )
+                }
+            }
+            val photos = mediaObj.optJSONArray("photos")
+            if (photos != null) {
+                for (i in 0 until photos.length()) {
+                    val m = photos.optJSONObject(i) ?: continue
+                    addMediaByType(
+                        out = media,
+                        type = "photo",
+                        url = m.stringOrEmpty("url"),
+                        thumbnailUrl = m.stringOrEmpty("url"),
+                        width = m.optInt("width", 0),
+                        height = m.optInt("height", 0),
+                        variants = null
+                    )
+                }
+            }
+        }
+        return media
     }
 
     /** syndication tweet-result：根物件即貼文 */
@@ -297,6 +414,20 @@ internal object XJsonParser {
                         ?: m.optJSONObject("original_info")?.optInt("height", 0) ?: 0,
                     variants = m.optJSONObject("video_info")?.optJSONArray("variants")
                         ?: root.optJSONObject("video")?.optJSONArray("variants")
+                )
+            }
+        }
+        if (media.isEmpty()) {
+            val videoObj = root.optJSONObject("video")
+            if (videoObj != null) {
+                addMediaByType(
+                    out = media,
+                    type = videoObj.stringOrEmpty("contentType").ifBlank { "video" },
+                    url = "",
+                    thumbnailUrl = videoObj.stringOrEmpty("poster"),
+                    width = 0,
+                    height = 0,
+                    variants = videoObj.optJSONArray("variants")
                 )
             }
         }
@@ -337,14 +468,18 @@ internal object XJsonParser {
                     out.add(FetchedMedia(kind = "IMAGE", remoteUrl = url, width = width, height = height))
                 }
             }
-            type.equals("video", ignoreCase = true) || type.equals("gif", ignoreCase = true) -> {
+            type.equals("video", ignoreCase = true) ||
+                type.equals("gif", ignoreCase = true) ||
+                type.equals("animated_gif", ignoreCase = true) -> {
                 val mp4 = pickBestMp4(url, variants)
                 val chosen = mp4 ?: thumbnailUrl.takeIf { it.startsWith("http") && !it.contains(".m3u8") }
                 if (chosen != null) {
-                    // 影片無 mp4 候選時退化為縮圖（至少保留視覺內容）
+                    val isGif = type.equals("gif", ignoreCase = true) ||
+                        type.equals("animated_gif", ignoreCase = true) ||
+                        MediaDownloader.isTwitterGifMp4(chosen)
                     out.add(
                         FetchedMedia(
-                            kind = if (mp4 != null) "VIDEO" else "IMAGE",
+                            kind = if (mp4 != null && !isGif) "VIDEO" else "IMAGE",
                             remoteUrl = chosen,
                             width = width,
                             height = height
@@ -365,7 +500,7 @@ internal object XJsonParser {
         if (variants != null) {
             for (i in 0 until variants.length()) {
                 val v = variants.optJSONObject(i) ?: continue
-                val u = v.stringOrEmpty("url")
+                val u = v.stringOrEmpty("url").ifBlank { v.stringOrEmpty("src") }
                 if (!u.startsWith("http") || u.contains(".m3u8") || !u.contains(".mp4")) continue
                 val bitrate = v.optInt("bitrate", 0)
                 if (bitrate > bestBitrate) {
